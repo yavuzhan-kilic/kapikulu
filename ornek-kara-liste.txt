@@ -1,0 +1,6 @@
+# Kapıkulu kara liste örneği: her satıra bir alan adı.
+# Alt alan adları otomatik kapsanır (ornek.com => www.ornek.com, cdn.ornek.com ...).
+# Satır sonu yorumları ve "*." öneki desteklenir.
+
+ornek.com
+*.ornek-cdn.net

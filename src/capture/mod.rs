@@ -1,0 +1,190 @@
+//! Paket döngüsü: WinDivert'ten al, `Pipeline` ile işle, geri gönder.
+
+pub mod filter;
+pub mod windivert;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use anyhow::{Context, Result, bail};
+use tracing::{debug, info, warn};
+
+use crate::blacklist::Blacklist;
+use crate::config::Config;
+use crate::techniques::{Pipeline, Verdict};
+use windivert::{Address, Divert, RecvError};
+
+pub use windivert::is_elevated;
+
+const MAX_PACKET: usize = 0xFFFF + 40;
+const PRIORITY: i16 = 0;
+
+/// Döngüyü başka bir thread'den (Ctrl+C, servis yöneticisi) durdurmak için.
+#[derive(Clone)]
+pub struct ShutdownHandle {
+    divert: Arc<Divert>,
+    stopping: Arc<AtomicBool>,
+}
+
+impl ShutdownHandle {
+    pub fn shutdown(&self) {
+        if !self.stopping.swap(true, Ordering::SeqCst) {
+            info!("kapatılıyor: kuyruktaki paketler geri gönderiliyor...");
+            self.divert.shutdown_recv();
+        }
+    }
+}
+
+pub struct Engine {
+    divert: Arc<Divert>,
+    stopping: Arc<AtomicBool>,
+    pipeline: Pipeline,
+}
+
+fn load_blacklist(cfg: &Config) -> Result<Option<Blacklist>> {
+    if cfg.blacklist.is_empty() {
+        return Ok(None);
+    }
+    let bl = Blacklist::load(&cfg.blacklist)?;
+    if bl.is_empty() {
+        bail!("kara liste dosyaları boş; hiçbir alan adına teknik uygulanmaz");
+    }
+    info!("kara liste: {} alan adı yüklendi", bl.len());
+    Ok(Some(bl))
+}
+
+/// Filtreyi açar. WinDivert yük eşleştirmesini kabul etmezse daha basit
+/// filtreye geçer.
+fn open(cfg: &Config) -> Result<Divert> {
+    let full =
+        filter::build(cfg, true).context("hiçbir teknik etkin değil; yakalanacak trafik yok")?;
+    debug!("filtre: {full}");
+    match Divert::open(&full, PRIORITY) {
+        Ok(d) => Ok(d),
+        Err(windivert::Error::Filter(e)) => {
+            warn!("filtre reddedildi ({e}); yük eşleştirmesiz filtre deneniyor");
+            let simple = filter::build(cfg, false).context("filtre üretilemedi")?;
+            Ok(Divert::open(&simple, PRIORITY)?)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+impl Engine {
+    pub fn new(cfg: Config) -> Result<Engine> {
+        let blacklist = load_blacklist(&cfg)?;
+        let divert = open(&cfg)?;
+        info!("etkin teknikler: {}", cfg.summary());
+        if cfg.dns_v4.is_some() || cfg.dns_v6.is_some() {
+            // Yönlendirme başlamadan önce önbellekteki DNS cevaplarını (ISS'nin sahte
+            // cevapları dahil) atıyoruz. Yoksa uygulamalar engel sayfasına gitmeye devam eder.
+            flush_dns_cache();
+        }
+        Ok(Engine {
+            divert: Arc::new(divert),
+            stopping: Arc::new(AtomicBool::new(false)),
+            pipeline: Pipeline::new(cfg, blacklist),
+        })
+    }
+
+    pub fn shutdown_handle(&self) -> ShutdownHandle {
+        ShutdownHandle {
+            divert: Arc::clone(&self.divert),
+            stopping: Arc::clone(&self.stopping),
+        }
+    }
+
+    /// Ctrl+C gelince ya da konsol kapanınca düzgünce kapanır.
+    pub fn install_ctrlc_handler(&self) -> Result<()> {
+        let sh = self.shutdown_handle();
+        ctrlc::set_handler(move || sh.shutdown()).context("Ctrl+C işleyicisi kurulamadı")
+    }
+
+    /// Kapatma isteği gelene kadar paketleri işler. Kapanırken önce kuyruktaki
+    /// paketler geri gönderiliyor, sonra tutamaç kapanıyor (Drop).
+    pub fn run(self) -> Result<()> {
+        let mut buf = vec![0u8; MAX_PACKET];
+        let mut addr = Address::default();
+        let (mut seen, mut changed, mut dropped) = (0u64, 0u64, 0u64);
+        info!("çalışıyor. Durdurmak için Ctrl+C.");
+        let result = loop {
+            let n = match self.divert.recv(&mut buf, &mut addr) {
+                Ok(n) => n,
+                Err(RecvError::Shutdown) => break Ok(()),
+                Err(RecvError::TooBig) => {
+                    warn!("tampona sığmayan paket atlandı");
+                    continue;
+                }
+                Err(RecvError::Other(code)) => {
+                    if self.stopping.load(Ordering::SeqCst) {
+                        break Ok(());
+                    }
+                    break Err(anyhow::anyhow!(
+                        "WinDivertRecv başarısız (Windows hata kodu {code})"
+                    ));
+                }
+            };
+            seen += 1;
+            let pkt = &buf[..n];
+            match self.pipeline.process(pkt, addr.outbound()) {
+                Verdict::Pass => self.send(pkt, &addr),
+                Verdict::Drop => dropped += 1,
+                Verdict::Replace(pkts) => {
+                    changed += 1;
+                    let mut a = addr;
+                    a.mark_checksums_valid();
+                    for p in &pkts {
+                        self.send(p, &a);
+                    }
+                }
+            }
+        };
+        info!("durdu. paket: {seen}, değiştirilen: {changed}, düşürülen: {dropped}");
+        result
+    }
+
+    fn send(&self, pkt: &[u8], addr: &Address) {
+        if let Err(code) = self.divert.send(pkt, addr) {
+            debug!(
+                "WinDivertSend başarısız (hata kodu {code}), {} bayt",
+                pkt.len()
+            );
+        }
+    }
+}
+
+/// Windows DNS önbelleğini temizler (`ipconfig /flushdns`, pencere açmadan).
+fn flush_dns_cache() {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    match Command::new("ipconfig")
+        .arg("/flushdns")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+    {
+        Ok(s) if s.success() => info!("DNS önbelleği temizlendi"),
+        Ok(s) => warn!("DNS önbelleği temizlenemedi ({s}); gerekirse 'ipconfig /flushdns' çalıştırın"),
+        Err(e) => warn!("ipconfig çalıştırılamadı: {e}"),
+    }
+}
+
+/// `--print-filter`: filtreyi yazdırır, DLL varsa bir de doğrular.
+pub fn print_filter(cfg: &Config) -> Result<()> {
+    let full = filter::build(cfg, true).context("hiçbir teknik etkin değil")?;
+    println!("{full}");
+    match windivert::compile_filter(&full) {
+        Ok(()) => eprintln!("filtre geçerli (WinDivert derleyicisi ile doğrulandı)"),
+        Err(windivert::Error::Filter(e)) => {
+            eprintln!("UYARI: tam filtre reddedildi: {e}");
+            let simple = filter::build(cfg, false).context("filtre üretilemedi")?;
+            println!("{simple}");
+            windivert::compile_filter(&simple)?;
+            eprintln!("basit filtre geçerli; çalışırken bu kullanılacak");
+        }
+        Err(e) => eprintln!("filtre doğrulanamadı: {e}"),
+    }
+    Ok(())
+}

@@ -1,0 +1,82 @@
+KAPIKULU - kurulum ve kullanım
+==============================
+
+Kapıkulu, engellenen bazı site ve uygulamalara erişmeye yardım eden
+bir programdır. VPN değildir: internetin hızını düşürmez,
+trafiğin başka bir ülkeye gitmez. Sadece Windows 10/11 (64 bit) içindir.
+
+
+KURULUM
+-------
+1. Zip'in içindeki her şeyi bir klasöre çıkar (ör. Belgeler\Kapikulu).
+   Zip'in içinden çift tıklayarak çalıştırma, önce dışarı çıkar.
+   Dört dosya aynı klasörde durmalı:
+     kapikulu-tray.exe, kapikulu.exe, WinDivert.dll, WinDivert64.sys
+
+2. kapikulu-tray.exe dosyasına çift tıkla.
+   - "Windows kişisel bilgisayarınızı korudu" mavi ekranı çıkarsa:
+     "Ek bilgi" -> "Yine de çalıştır".
+   - Yönetici izni sorulursa "Evet" de.
+
+3. Saatin yanında YEŞİL bir kapı simgesi çıkar. Bu, programın çalıştığı
+   anlamına gelir. Görmüyorsan saatin yanındaki ^ okuna tıkla.
+
+4. Engellenen uygulama zaten açıksa kapatıp yeniden aç.
+
+
+KULLANIM
+--------
+Simgeye tıklayınca menü açılır:
+  Etkin               : açar/kapatır (yeşil = açık, gri = kapalı)
+  Windows ile başlat  : bilgisayar açılınca kendiliğinden başlar
+  Günlüğü aç          : sorun olursa buradaki yazılar işe yarar
+  Çıkış               : programı kapatır
+
+Not: Kapıkulu açıkken benzer başka bir DPI atlatma programı çalıştırma.
+
+
+ANTİVİRÜS UYARISI
+-----------------
+Windows Defender, WinDivert.dll ve WinDivert64.sys dosyalarını "HackTool"
+veya "istenmeyen uygulama" diye silebilir. Bunun sebebi, WinDivert'in
+internet paketlerine müdahale edebilen bir sürücü olmasıdır. Bu sürücüyü
+kullanan başka programlar da aynı uyarıyı alır.
+
+Dosyalar silinirse program "WinDivert bulunamadı" der. İzin vermek senin
+kararın:
+  Windows Güvenlik -> Virüs ve tehdit koruması -> Koruma geçmişi
+  -> ilgili kayıt -> Eylemler -> "Cihazda izin ver"
+Sonra zip'ten dosyaları tekrar çıkar.
+
+
+KALDIRMA
+--------
+1. Menüden "Windows ile başlat" işaretini kaldır, sonra "Çıkış".
+2. Klasörü sil.
+
+
+GARANTİ YOK
+-----------
+Her internet sağlayıcısında çalışmayabilir. Bir site IP adresinden
+engellenmişse bu program yardımcı olamaz; o durumda VPN gerekir.
+
+
+SORUMLULUK REDDİ
+----------------
+- Programı nasıl ve ne amaçla kullandığından ve yasalara uymaktan
+  yalnızca sen sorumlusun.
+- Yasa dışı içeriğe erişmek veya suç işlemek için tasarlanmamıştır;
+  bu amaçlarla kullanılması desteklenmez ve onaylanmaz.
+- Program "OLDUĞU GİBİ" verilir. Kullanımından doğabilecek hiçbir
+  zarardan (bağlantı sorunları, veri kaybı, hukuki sonuçlar dahil)
+  geliştirici sorumlu tutulamaz.
+- VPN değildir: trafiğini şifrelemez, IP adresini gizlemez.
+- WinDivert veya başka bir şirket ya da projeyle bağlantısı yoktur.
+- Bu metin hukuki tavsiye değildir. Kabul etmiyorsan programı kullanma.
+
+
+LİSANS
+------
+WinDivert (WinDivert.dll, WinDivert64.sys) basil00 tarafından geliştirilmiştir
+ve LGPLv3 / GPLv2 lisanslarıyla dağıtılır. Kaynak kodu ve lisans metni:
+https://github.com/basil00/WinDivert

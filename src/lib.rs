@@ -1,0 +1,17 @@
+//! Kapıkulu: WinDivert tabanlı DPI atlatma aracı.
+//!
+//! WinDivert'e bağlı olmayan her şey (`parse`, `techniques`, `dns`,
+//! `blacklist`, `config`, `capture::filter`) sürücü olmadan test edilebiliyor.
+
+pub mod blacklist;
+pub mod capture;
+pub mod config;
+pub mod conntrack;
+pub mod dns;
+pub mod icon_art;
+pub mod logging;
+pub mod parse;
+pub mod service;
+pub mod techniques;
+#[cfg(feature = "tray")]
+pub mod tray;

@@ -1,0 +1,192 @@
+//! DNS yönlendirme. Giden UDP/53 sorgularını kullanıcının verdiği sunucuya ve
+//! porta gönderiyoruz, gelen cevapların kaynağını da asıl sunucuya geri
+//! yazıyoruz. Uygulama, cevabın sorduğu adresten geldiğini sanıyor.
+//!
+//! Hangi sorgunun nereye gittiğini (istemci adresi, istemci portu, DNS işlem
+//! kimliği) anahtarıyla, zaman aşımlı bir tabloda tutuyoruz.
+
+use std::net::{IpAddr, SocketAddr, SocketAddrV4, SocketAddrV6};
+use std::time::Duration;
+
+use crate::conntrack::ConnTrack;
+use crate::parse::{IpVersion, Packet, checksum, ip, udp};
+
+const DNS_PORT: u16 = 53;
+const DNS_HEADER_LEN: usize = 12;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Key {
+    client: IpAddr,
+    client_port: u16,
+    txid: u16,
+}
+
+pub struct DnsRedirect {
+    v4: Option<SocketAddr>,
+    v6: Option<SocketAddr>,
+    track: ConnTrack<Key, SocketAddr>,
+}
+
+fn txid(payload: &[u8]) -> Option<u16> {
+    if payload.len() < DNS_HEADER_LEN {
+        return None;
+    }
+    Some(u16::from_be_bytes([payload[0], payload[1]]))
+}
+
+impl DnsRedirect {
+    pub fn new(v4: Option<SocketAddrV4>, v6: Option<SocketAddrV6>) -> Self {
+        DnsRedirect {
+            v4: v4.map(SocketAddr::V4),
+            v6: v6.map(SocketAddr::V6),
+            track: ConnTrack::new(Duration::from_secs(30), 65_536),
+        }
+    }
+
+    fn target(&self, v: IpVersion) -> Option<SocketAddr> {
+        match v {
+            IpVersion::V4 => self.v4,
+            IpVersion::V6 => self.v6,
+        }
+    }
+
+    /// Giden DNS sorgusunu yönlendirir ve değiştirilmiş paketi döndürür.
+    pub fn outbound(&self, buf: &[u8], pkt: &Packet) -> Option<Vec<u8>> {
+        let u = pkt.udp()?;
+        if u.dst_port != DNS_PORT {
+            return None;
+        }
+        let target = self.target(pkt.ip.version)?;
+        if pkt.ip.dst == target.ip() && target.port() == DNS_PORT {
+            return None; // zaten hedefe gidiyor
+        }
+        let id = txid(pkt.payload(buf))?;
+        let mut out = buf.get(..pkt.ip.total_len)?.to_vec();
+        if !(ip::set_dst(&mut out, target.ip())
+            && udp::set_dst_port(&mut out, u.offset, target.port())
+            && checksum::recompute(&mut out))
+        {
+            return None;
+        }
+        self.track.insert(
+            Key {
+                client: pkt.ip.src,
+                client_port: u.src_port,
+                txid: id,
+            },
+            SocketAddr::new(pkt.ip.dst, u.dst_port),
+        );
+        Some(out)
+    }
+
+    /// Gelen DNS cevabının kaynağını asıl sunucuya geri çevirir.
+    pub fn inbound(&self, buf: &[u8], pkt: &Packet) -> Option<Vec<u8>> {
+        let u = pkt.udp()?;
+        let target = self.target(pkt.ip.version)?;
+        if pkt.ip.src != target.ip() || u.src_port != target.port() {
+            return None;
+        }
+        let id = txid(pkt.payload(buf))?;
+        let orig = self.track.take(&Key {
+            client: pkt.ip.dst,
+            client_port: u.dst_port,
+            txid: id,
+        })?;
+        let mut out = buf.get(..pkt.ip.total_len)?.to_vec();
+        if !(ip::set_src(&mut out, orig.ip())
+            && udp::set_src_port(&mut out, u.offset, orig.port())
+            && checksum::recompute(&mut out))
+        {
+            return None;
+        }
+        Some(out)
+    }
+
+    pub fn tracked(&self) -> usize {
+        self.track.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parse::testutil;
+    use std::net::Ipv4Addr;
+
+    fn query(id: u16) -> Vec<u8> {
+        let mut q = id.to_be_bytes().to_vec();
+        q.extend_from_slice(&[1, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+        q.extend_from_slice(b"\x07example\x03com\x00\x00\x01\x00\x01");
+        q
+    }
+
+    #[test]
+    fn roundtrip_ipv4() {
+        let d = DnsRedirect::new(Some("77.88.8.8:1253".parse().unwrap()), None);
+        let q = testutil::ipv4_udp(
+            [192, 168, 1, 5],
+            [192, 168, 1, 1],
+            50000,
+            53,
+            &query(0xabcd),
+        );
+        let out = d.outbound(&q, &Packet::parse(&q).unwrap()).unwrap();
+        let op = Packet::parse(&out).unwrap();
+        assert_eq!(op.ip.dst, IpAddr::V4(Ipv4Addr::new(77, 88, 8, 8)));
+        assert_eq!(op.udp().unwrap().dst_port, 1253);
+        assert!(checksum::verify(&out));
+        assert_eq!(d.tracked(), 1);
+
+        // Sunucudan yanıt
+        let r = testutil::ipv4_udp(
+            [77, 88, 8, 8],
+            [192, 168, 1, 5],
+            1253,
+            50000,
+            &query(0xabcd),
+        );
+        let back = d.inbound(&r, &Packet::parse(&r).unwrap()).unwrap();
+        let bp = Packet::parse(&back).unwrap();
+        assert_eq!(bp.ip.src, IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1)));
+        assert_eq!(bp.udp().unwrap().src_port, 53);
+        assert!(checksum::verify(&back));
+        assert_eq!(d.tracked(), 0);
+
+        // Aynı yanıt ikinci kez eşleşmez; farklı txid hiç eşleşmez
+        assert!(d.inbound(&r, &Packet::parse(&r).unwrap()).is_none());
+    }
+
+    #[test]
+    fn roundtrip_ipv6_and_family_mismatch() {
+        let d = DnsRedirect::new(None, Some(SocketAddrV6::new(testutil::v6(99), 5353, 0, 0)));
+        let q4 = testutil::ipv4_udp([10, 0, 0, 2], [8, 8, 8, 8], 4000, 53, &query(1));
+        assert!(
+            d.outbound(&q4, &Packet::parse(&q4).unwrap()).is_none(),
+            "v4 hedefi yok"
+        );
+
+        let q = testutil::ipv6_udp(1, 53, 4000, 53, &query(7));
+        let out = d.outbound(&q, &Packet::parse(&q).unwrap()).unwrap();
+        assert_eq!(
+            Packet::parse(&out).unwrap().ip.dst,
+            IpAddr::V6(testutil::v6(99))
+        );
+        let r = testutil::ipv6_udp(99, 1, 5353, 4000, &query(7));
+        let back = d.inbound(&r, &Packet::parse(&r).unwrap()).unwrap();
+        let bp = Packet::parse(&back).unwrap();
+        assert_eq!(bp.ip.src, IpAddr::V6(testutil::v6(53)));
+        assert!(checksum::verify(&back));
+    }
+
+    #[test]
+    fn ignores_non_dns() {
+        let d = DnsRedirect::new(Some("1.1.1.1:53".parse().unwrap()), None);
+        let p = testutil::ipv4_udp([10, 0, 0, 2], [8, 8, 8, 8], 4000, 123, &query(1));
+        assert!(d.outbound(&p, &Packet::parse(&p).unwrap()).is_none());
+        let short = testutil::ipv4_udp([10, 0, 0, 2], [8, 8, 8, 8], 4000, 53, b"kisa");
+        assert!(
+            d.outbound(&short, &Packet::parse(&short).unwrap())
+                .is_none()
+        );
+    }
+}

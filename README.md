@@ -1,0 +1,392 @@
+# Kapıkulu
+
+Windows için WinDivert tabanlı, yerel çalışan bir DPI (Deep Packet Inspection) atlatma aracı.
+VPN veya proxy kullanmaz. Bilgisayarınızdan çıkan ve bilgisayarınıza gelen paketleri yerinde değiştirerek
+ISS'lerin HTTP `Host` ve TLS SNI'ye bakarak yaptığı engellemeleri atlatmayı dener.
+
+Bilinen DPI atlatma tekniklerini uygular. Kod sıfırdan Rust ile yazıldı.
+
+> **Önemli:** DPI atlatma ISS'ye, kullanılan DPI cihazına ve zamana göre değişir.
+> Hiçbir profilin her yerde çalışacağı garanti edilemez. Aşağıdaki değerler başlangıç noktasıdır.
+> Bu araç trafiğinizi şifrelemez ve gizlemez; yalnızca DPI'ın alan adını okumasını zorlaştırır.
+
+> **Deneme aşamasında:** `--preset turkey` şimdilik tek bir mobil bağlantıda denendi.
+> Tepsi uygulaması ve Windows servisi henüz az test edildi. Sorunları GitHub Issues'a `-v` günlüğüyle bildirin.
+
+> **Kullanmadan önce [Sorumluluk reddi](#sorumluluk-reddi) bölümünü okuyun.** Yazılımın kullanımından ve
+> yasalara uygunluğundan kullanıcı sorumludur.
+
+## İçindekiler
+
+- [Gereksinimler](#gereksinimler)
+- [WinDivert dosyaları](#windivert-dosyaları)
+- [Derleme](#derleme)
+- [Tepsi uygulaması (en kolayı)](#tepsi-uygulaması-en-kolayı)
+- [Kullanım](#kullanım)
+- [Profiller](#profiller)
+- [Tüm seçenekler](#tüm-seçenekler)
+- [Teknikler nasıl çalışır](#teknikler-nasıl-çalışır)
+- [Windows servisi](#windows-servisi)
+- [Sorun giderme](#sorun-giderme)
+- [Geliştirme](#geliştirme)
+- [Sorumluluk reddi](#sorumluluk-reddi)
+- [Lisans notları](#lisans-notları)
+
+## Gereksinimler
+
+- Windows 10 veya 11, 64 bit
+- Yönetici yetkisi. Exe'ye `requireAdministrator` manifesti gömülüdür, ayrıca yetki çalışma anında da denetlenir.
+- WinDivert 2.2.x (`WinDivert.dll` + `WinDivert64.sys`)
+- Derlemek için: Rust (MSVC araç zinciri, `x86_64-pc-windows-msvc`)
+
+## WinDivert dosyaları
+
+Kapıkulu, WinDivert'i **çalışma anında** yükler. Derleme için WinDivert gerekmez, ama exe'nin çalışması için
+iki dosya exe ile **aynı klasörde** olmalıdır:
+
+| Dosya | Açıklama |
+|---|---|
+| `WinDivert.dll` | Kullanıcı modu kütüphanesi |
+| `WinDivert64.sys` | İmzalı çekirdek sürücüsü |
+
+1. <https://github.com/basil00/WinDivert/releases> adresinden **WinDivert 2.2.2** sürümünü indirin (`WinDivert-2.2.2-A.zip`).
+2. Zip'in içindeki `x64` klasöründen `WinDivert.dll` ve `WinDivert64.sys` dosyalarını alın.
+3. Bu iki dosyayı proje içinde `vendor/windivert/x64/` klasörüne koyun.
+   `cargo build` bunları otomatik olarak `target/debug/` veya `target/release/` altına, exe'nin yanına kopyalar.
+   - Dosyalar başka bir yerdeyse `WINDIVERT_PATH` ortam değişkeniyle o klasörü gösterebilirsiniz.
+   - Hazır bir exe kullanıyorsanız iki dosyayı doğrudan `kapikulu.exe` ile aynı klasöre koymanız yeterli.
+
+> **Windows Defender uyarısı:** Bazı antivirüs yazılımları ve Windows Defender, WinDivert'i
+> "HackTool" veya "istenmeyebilecek uygulama (PUA)" olarak işaretler. Sebebi, WinDivert'in paketleri
+> yakalayıp değiştirebilen bir sürücü olmasıdır. Zip'i yalnızca **resmi GitHub sürüm sayfasından** indirin.
+> Engellenirse karar sizin: Defender'da yalnızca bu klasör için bir istisna tanımlayabilirsiniz.
+>
+> İzin vermeye karar verirseniz, **yönetici PowerShell'de**:
+>
+> ```powershell
+> # 1) Yalnızca WinDivert dosyalarının duracağı klasörlere istisna ekleyin
+> Add-MpPreference -ExclusionPath "C:\yol\kapikulu\vendor\windivert"
+> Add-MpPreference -ExclusionPath "C:\yol\kapikulu\target"
+> # 2) Zip'i tekrar indirip açın ve x64 dosyalarını vendor\windivert\x64\ içine koyun
+> # 3) Sürücü imzasını doğrulayın: Status "Valid" olmalı
+> Get-AuthenticodeSignature .\vendor\windivert\x64\WinDivert64.sys | Format-List Status, SignerCertificate
+> ```
+>
+> Defender dosyayı karantinaya aldıysa, istisna eklemek yerine *Windows Güvenlik → Virüs ve tehdit koruması →
+> Koruma geçmişi* bölümünden ilgili kaydı seçip **Eylemler → Cihazda izin ver** de diyebilirsiniz.
+> İstisnaları kaldırmak için: `Remove-MpPreference -ExclusionPath "<aynı yol>"`.
+
+## Derleme
+
+```powershell
+cargo build --release
+```
+
+Çıktı: `target\release\kapikulu.exe` (komut satırı) ve `target\release\kapikulu-tray.exe` (tepsi uygulaması).
+Tepsi uygulaması olmadan derlemek için: `cargo build --release --no-default-features`. WinDivert dosyaları `vendor/windivert/x64/` altındaysa yanına kopyalanır.
+Release derlemesinde bu dosyalar eksikse uyarı gösterilir.
+
+## Tepsi uygulaması (en kolayı)
+
+`kapikulu-tray.exe` dosyasına çift tıklayın ve Windows'un yönetici izni sorusuna **Evet** deyin. Siyah pencere açılmaz.
+Saatin yanında yeşil bir kapı simgesi belirir. Simge gizli simgeler okunun (`^`) altında olabilir; sürükleyip
+görev çubuğuna bırakabilirsiniz.
+
+- **Yeşil simge:** Kapıkulu etkin. **Gri simge:** Kapıkulu durduruldu.
+- Simgeye tıklayınca açılan menü:
+  - **Etkin:** Kapıkulu'yu açar veya kapatır.
+  - **Windows ile başlat:** Oturum açınca otomatik başlatır. Görev Zamanlayıcı'ya `Kapikulu` adlı bir görev
+    ekler; görev her seferinde yönetici izni sormaz.
+  - **Günlüğü aç:** `kapikulu-tray.log` dosyasını açar.
+  - **Çıkış:** Kapıkulu'yu kapatır.
+- Argüman verilmezse `--preset turkey` ayarıyla çalışır. Başka ayar için `kapikulu.exe` ile aynı seçenekleri
+  verebilirsiniz. Bir kısayolun "Hedef" alanına yazabilirsiniz, örneğin: `kapikulu-tray.exe -9 -v`.
+  "Windows ile başlat" açılırken o anki seçenekler kaydedilir.
+- Başlarken Windows DNS önbelleğini temizler (`ipconfig /flushdns`). Önbellekte kalan ISS'nin sahte DNS cevapları
+  yüzünden uygulamalar engel sayfasına gitmez.
+- Aynı anda yalnızca bir tepsi uygulaması çalışır. Tepsi uygulamasını **servisle veya `kapikulu.exe` ile birlikte
+  çalıştırmayın**; paketler iki kez işlenir.
+- Otomatik başlatmayı kaldırmak için menüden işareti kaldırın veya `schtasks /Delete /TN Kapikulu /F` çalıştırın.
+
+## Kullanım
+
+Komut istemini veya PowerShell'i **Yönetici olarak çalıştır** ile açın:
+
+```powershell
+# Varsayılan (-9 profili)
+kapikulu.exe
+
+# Türkiye profili
+kapikulu.exe --preset turkey
+
+# Türkiye profili + ayrıntılı günlük
+kapikulu.exe --preset turkey -v
+
+# Yalnızca listedeki sitelere uygula
+kapikulu.exe --preset turkey --blacklist engelli.txt
+
+# Kendi kombinasyonunuz: ClientHello'yu SNI ortasından böl, ters sırada gönder,
+# TTL 5 ile sahte paket gönder
+kapikulu.exe --https-frag 2 --split-at-sni --reverse-frag --set-ttl 5
+
+# DNS'i başka bir sunucuya ve porta yönlendir
+kapikulu.exe -9 --dns-addr 77.88.8.8 --dns-port 1253 --dnsv6-addr 2a02:6b8::feed:0ff --dnsv6-port 1253
+
+# Oluşturulan WinDivert filtresini görüp çık
+kapikulu.exe --preset turkey --print-filter
+```
+
+Durdurmak için **Ctrl+C**. Kapatırken yeni paket yakalama durur, kuyrukta bekleyen paketler geri gönderilir,
+ardından WinDivert tutamacı kapatılır. Takılı paket kalmaz.
+
+### Profil ve bayrak birleştirme
+
+- Hiçbir teknik bayrağı verilmezse **-9** profili kullanılır.
+- Bir profil verildiğinde, ayrıca verdiğiniz bayraklar profile **eklenir**. Sayısal değerlerde
+  (`--https-frag`, `--set-ttl`, DNS adresi gibi) sizin verdiğiniz değer profilinkinin yerine geçer.
+- Profil vermeden tek bir teknik bayrağı verirseniz (ör. `--https-frag 2`), yalnızca verdiğiniz teknikler
+  çalışır.
+- Profiller birbirini dışlar: `-1 -2` veya `-9 --preset turkey` hata verir.
+
+### Kara liste dosyası
+
+Her satıra bir alan adı yazılır. Alt alan adları otomatik olarak kapsanır
+(`ornek.com` satırı `www.ornek.com` ve `a.b.ornek.com` adreslerini de kapsar).
+
+```text
+# yorum satırı
+ornek.com
+*.baska-ornek.org        # "*." ve baştaki "." yok sayılır
+https://site.net/yol     # şema ve yol kısmı atılır
+```
+
+`--blacklist` birden çok kez verilebilir. Kara liste kullanıldığında Host veya SNI bulunamayan paketlere
+teknik uygulanmaz. DNS yönlendirme ve QUIC engelleme kara listeden bağımsız çalışır.
+
+## Profiller
+
+| Profil | Ayarlar |
+|---|---|
+| `-1` | `-p -r -s --http-frag 2 --https-frag 2` |
+| `-2` | `-p -r -s --http-frag 2 --https-frag 40` |
+| `-3` | `-p -r -s --https-frag 40` |
+| `-4` | `-p -r -s` (yalnızca HTTP) |
+| `-5` | `-p --http-frag 2 --https-frag 2 --auto-ttl --reverse-frag` |
+| `-6` | `-p --http-frag 2 --https-frag 2 --wrong-seq --reverse-frag` |
+| `-7` | `-p --http-frag 2 --https-frag 2 --wrong-chksum --reverse-frag` |
+| `-8` | `-p --http-frag 2 --https-frag 2 --wrong-seq --wrong-chksum --reverse-frag` |
+| `-9` | `-8` ile aynı + `--block-quic` (**varsayılan**) |
+| `--preset turkey` | aşağıya bakın |
+
+### `--preset turkey`
+
+| Ayar | Değer | Neden |
+|---|---|---|
+| `-p` | açık | Enjekte edilen sahte 302/RST'leri düşürür |
+| `--http-frag` | 2 | HTTP isteğini Host başlığından önce böler |
+| `--https-frag` + `--split-at-sni` | 2 / SNI ortası | DPI hiçbir parçada alan adının tamamını göremez. SNI bulunamazsa 2. bayttan bölünür |
+| `--reverse-frag` | açık | Önce ikinci parça gönderilir. Bazı DPI'lar sırasız gelen parçaları birleştirmez |
+| `-r -s` | açık | `Host:` → `hoSt:`, `Host:` sonrasındaki boşluk kaldırılır |
+| `--auto-ttl` | delta 2, min 3, max 10 | Sahte paketin DPI'a ulaşması, sunucuya ulaşmaması için |
+| `--set-ttl` | 5 | Auto-TTL tahmini yapılamazsa (SYN-ACK görülmediyse) kullanılır |
+| `--wrong-chksum` | açık | İkinci bir sahte paket: sunucu bozuk checksum'ı atar |
+| `--block-quic` | açık | Tarayıcı HTTP/3 yerine TCP kullanır, teknikler uygulanabilir |
+| `--dns-addr` / `--dns-port` | `77.88.8.8:1253` | Yandex DNS'in standart dışı portu. ISS'nin 53. porttaki DNS'e müdahalesini atlatır |
+| `--dnsv6-addr` / `--dnsv6-port` | `[2a02:6b8::feed:0ff]:1253` | Aynısının IPv6 karşılığı |
+
+Bu değerler, Türkiye'de DPI atlatma araçlarıyla yaygın olarak kullanılan ayarlardan esinlenmiştir.
+**Çalışacağı garanti edilmez.** ISS'ler yöntemlerini değiştirir, Yandex de 1253 portunu kapatabilir.
+DNS sunucusunu başka bir sunucuyla değiştirmek için `--preset turkey --dns-addr <IP> --dns-port <port>` kullanın.
+
+## Tüm seçenekler
+
+`kapikulu.exe --help` çıktısının özeti:
+
+| Seçenek | Açıklama |
+|---|---|
+| `-p`, `--passive` | DPI'ın enjekte ettiği sahte 302 yönlendirme ve RST paketlerini düşür |
+| `--http-frag N` | HTTP isteğinin ilk paketini N. bayttan böl |
+| `--https-frag N` | TLS ClientHello'yu N. bayttan böl |
+| `--split-at-sni` | ClientHello'yu SNI'nin ortasından böl |
+| `--reverse-frag` | Parçaları ters sırada gönder |
+| `-r`, `--host-replace` | `Host:` → `hoSt:` |
+| `-m`, `--host-mixcase` | Host değerinin harflerini karıştır (`eNgElLi.cOm`) |
+| `-s`, `--host-remove-space` | `Host: x` → `Host:x ` (boşluk değerin sonuna taşınır) |
+| `-a`, `--additional-space` | `GET /` → `GET  /` (boşluk `Host:` sonrasından alınır) |
+| `--set-ttl N` | TTL=N olan sahte paket gönder |
+| `--auto-ttl` | Sahte paket TTL'ini otomatik tahmin et |
+| `--auto-ttl-delta N`, `--min-ttl N`, `--max-ttl N` | Auto-TTL ayarları (varsayılan 2 / 3 / 10) |
+| `--wrong-chksum` | Bozuk TCP checksum'lı sahte paket gönder |
+| `--wrong-seq` | Yanlış sequence numaralı sahte paket gönder |
+| `-q`, `--block-quic` | Giden UDP 443 (QUIC) trafiğini engelle |
+| `--dns-addr IP`, `--dns-port P` | IPv4 DNS yönlendirme |
+| `--dnsv6-addr IP`, `--dnsv6-port P` | IPv6 DNS yönlendirme |
+| `--blacklist DOSYA` | Yalnızca listedeki alan adlarına uygula |
+| `-v`, `--verbose` | Hangi pakete hangi tekniğin uygulandığını yazdır |
+| `--print-filter` | WinDivert filtresini yazdır ve çık |
+
+Not: Yardım metni Türkçedir, ancak clap'in bazı ayrıştırma hata mesajları İngilizce kalabilir.
+
+## Teknikler nasıl çalışır
+
+- **TCP parçalama:** İlk veri paketi iki TCP segmentine bölünür. İkinci segmentin sequence numarası buna göre
+  ayarlanır. Sunucu segmentleri TCP katmanında birleştirir. Segmentleri birleştirmeyen DPI ise alan adını tek
+  parça hâlinde göremez.
+- **Host oynamaları:** HTTP sunucuları başlık adlarında büyük/küçük harf ayrımı yapmaz ve boşlukları tolere eder.
+  Basit DPI'lar ise tam olarak `Host: ` dizesini arar. Tüm değişiklikler paket uzunluğunu korur, çünkü uzunluk
+  değişirse sonraki segmentlerin sequence numaraları kayar.
+- **Sahte paket:** Gerçek istekten hemen önce, aynı bağlantı üzerinden `www.w3.org` adresine yapılmış gibi
+  görünen bir istek gönderilir. Düşük TTL, bozuk checksum veya yanlış sequence nedeniyle sunucu bu paketi
+  almaz ya da yok sayar. DPI ise paketi görür ve bağlantıyı "zararsız" olarak işaretleyebilir.
+- **Auto-TTL:** Sunucunun SYN-ACK paketindeki TTL'den sunucuya olan hop sayısı tahmin edilir.
+  Başlangıç TTL'i 64, 128 veya 255 olarak varsayılır. Sahte paket `hop - delta` TTL ile gönderilir ve
+  sonuç `--max-ttl` değeriyle kırpılır. Hesaplanan TTL `--min-ttl` değerinden küçükse (sunucu çok yakınsa)
+  TTL'li sahte paket gönderilmez.
+- **Pasif DPI engelleme:** Port 80/443'ten gelen RST veya `HTTP/1.x 302` paketleri şu durumlarda düşürülür:
+  1. IPv4 ID değeri `0x0000–0x000F` aralığındaysa (DPI cihazları sahte paketleri sık sık sabit/küçük ID ile basar), veya
+  2. TTL'i, aynı bağlantının SYN-ACK'indeki TTL'den 2'den fazla farklıysa (paket yoldaki bir cihazdan geliyordur).
+     IPv6'da ID olmadığı için yalnızca bu kural uygulanır.
+
+  Yanlış pozitif olursa gerçek bir RST düşer ve bağlantı zaman aşımıyla kapanır. Can sıkıcı olabilir ama zararsızdır.
+- **DNS yönlendirme:** Giden UDP/53 sorgularının hedefi verdiğiniz sunucuya/porta çevrilir. Gelen yanıtın kaynağı
+  özgün adrese geri yazılır. Eşleme (istemci adresi, port, DNS işlem kimliği) anahtarıyla, 30 saniye zaman
+  aşımlı, thread-safe bir tabloda tutulur. Loopback adresleri (127.0.0.1, ::1) desteklenmez.
+- **WinDivert filtresi** yalnızca etkin özelliklerin ihtiyaç duyduğu trafiği yakalar. Örneğin TLS için yalnızca
+  ilk baytı `0x16` (TLS handshake) olan segmentler kullanıcı alanına gelir. Bilmek için: `--print-filter`.
+- Bozuk veya tanınmayan her paket olduğu gibi geçirilir. Ayrıştırıcılar her uzunluk/sınır kontrolünü yapar.
+  Yine de beklenmedik bir hata olursa paket değiştirilmeden gönderilir.
+
+## Windows servisi
+
+Yönetici komut isteminde:
+
+```powershell
+# Kur ve başlat (açılışta otomatik başlar, çökerse 5 sn sonra yeniden başlar)
+kapikulu.exe service install --preset turkey
+
+# Kara listeyle (yol otomatik olarak mutlak yola çevrilir)
+kapikulu.exe service install --preset turkey --blacklist C:\kapikulu\engelli.txt
+
+kapikulu.exe service stop
+kapikulu.exe service start
+
+# Durdur ve kaldır
+kapikulu.exe service uninstall
+```
+
+- Servis adı `Kapikulu`, görünen ad "Kapıkulu DPI Atlatma". `services.msc` içinden de yönetilebilir.
+- Servis, exe'yi **kurulduğu konumdan** çalıştırır. Exe'yi ve WinDivert dosyalarını taşımadan önce servisi kaldırın.
+- Günlük dosyası exe'nin yanındaki `kapikulu.log`. Her başlangıçta sıfırlanır. Ayrıntılı günlük için kurulumda `-v` ekleyin.
+- Ayarları değiştirmek için: `service uninstall`, ardından yeni seçeneklerle `service install`.
+
+### Tamamen kaldırma
+
+1. `kapikulu.exe service uninstall`
+2. WinDivert sürücüsü, onu kullanan son program kapanınca kendini kaldırır. Hâlâ yüklü görünüyorsa:
+   `sc stop WinDivert` (ve gerekirse `sc delete WinDivert`).
+3. Klasörü silin.
+
+## Sorun giderme
+
+**"yönetici yetkisi gerekli" / "Erişim reddedildi"**
+Komut istemini sağ tık → *Yönetici olarak çalıştır* ile açın.
+
+**"WinDivert.dll yüklenemedi" / "WinDivert64.sys bulunamadı"**
+İki dosya da `kapikulu.exe` ile aynı klasörde olmalı. Bkz. [WinDivert dosyaları](#windivert-dosyaları).
+
+**"Uyumsuz bir WinDivert sürücüsü zaten yüklü"**
+WinDivert kullanan başka bir program farklı bir WinDivert sürümüyle çalışıyor.
+O programı kapatın ve `sc stop WinDivert` çalıştırın.
+
+**Bir uygulama (oyun vb.) açılmıyor ama tarayıcıda site açılıyor**
+Tarayıcılar çoğu zaman kendi şifreli DNS'ini kullanır, uygulamalar ise Windows'unkini. Windows'un DNS önbelleğinde
+ISS'nin sahte cevabı kalmış olabilir. Kapıkulu açılırken önbelleği temizler. Yine de `-v` günlüğünde IP adresi
+olarak ISS'nin engel sayfası adresini görüyorsanız `ipconfig /flushdns` çalıştırıp uygulamayı yeniden açın.
+`Resolve-DnsName alanadi.com` ile gerçek IP'nin döndüğünü kontrol edebilirsiniz.
+
+**Siteler hâlâ açılmıyor.** Sırayla şunları deneyin. Her denemeden önce tarayıcıyı tamamen kapatın;
+açık bağlantılar eski davranışla devam eder.
+
+1. Önce DNS'i eleyin: `nslookup engelli-site.com 77.88.8.8` doğru IP'yi veriyor mu? Vermiyorsa DNS yönlendirme
+   (`--dns-addr`) olmadan teknikler yetersiz kalır.
+2. `--preset turkey -v` ile çalıştırıp günlükte ilgili alan adına teknik uygulanıyor mu bakın.
+   `tls ornek.com (...): parçalandı ...` satırları görünmeli.
+3. Farklı profilleri deneyin: `-9`, `-5`, `-6`, `-7`, `-8`, `-2`.
+4. Sahte paket yöntemlerini tek tek deneyin: `--wrong-seq`, `--wrong-chksum`, `--set-ttl 3`…`--set-ttl 8`,
+   `--auto-ttl --auto-ttl-delta 1` veya `3`.
+5. Bölme noktasını değiştirin: `--https-frag 1`, `--https-frag 40`, `--split-at-sni` açık veya kapalı,
+   `--reverse-frag` açık veya kapalı.
+6. Tarayıcıda "Güvenli DNS" (DoH) açıksa DNS yönlendirme etkisizdir. Bu iyi bir şey de olabilir: DoH zaten
+   ISS DNS'ini atlatır.
+7. Tarayıcıda **Encrypted Client Hello (ECH)** destekleyen siteler zaten SNI göstermez. Sorun büyük ihtimalle
+   IP engellemesidir. IP engellemesini bu araç atlatamaz.
+
+**Bazı siteler bozuldu veya yavaşladı**
+- `-p` (pasif) nadiren gerçek bir RST'yi düşürebilir. `-p` olmadan deneyin.
+- `--additional-space` ve `--host-mixcase` bazı eski HTTP sunucularını bozabilir.
+- `--set-ttl` çok yüksekse sahte paket sunucuya ulaşıp bağlantıyı bozabilir. Değeri düşürün veya `--auto-ttl` kullanın.
+- Kara liste ile teknikleri yalnızca gereken sitelere uygulayın.
+
+**Oyun veya uygulama UDP 443 kullanıyor ve bozuldu**
+`--block-quic` tüm giden UDP 443 trafiğini düşürür. Profili kullanıp bu bayrağı açmamak için profil yerine
+bayrakları tek tek verin.
+
+## Geliştirme
+
+```powershell
+cargo test                  # sürücü gerektirmez
+cargo clippy --all-targets
+cargo build --release
+```
+
+Modüller:
+
+| Modül | İçerik |
+|---|---|
+| `parse` | IPv4/IPv6, TCP, UDP, HTTP, TLS ayrıştırıcıları ve checksum (panic etmez) |
+| `techniques` | `fragment`, `host_mangle`, `fake`, `autottl`, `passive` ve hepsini birleştiren `Pipeline` |
+| `dns` | DNS yönlendirme ve bağlantı takibi |
+| `blacklist` | HashSet tabanlı alan adı + alt alan adı eşleme |
+| `config` | clap CLI (Türkçe), profiller |
+| `capture` | WinDivert FFI (`LoadLibraryW`), filtre üretici, ana döngü |
+| `service` | Windows servisi |
+
+`capture::windivert` dışındaki her şey WinDivert olmadan birim testleriyle test edilir. `Pipeline::process`
+bayt dizisi alıp karar döndürdüğü için uçtan uca davranış da sürücüsüz test edilir.
+
+Exe'ye `requireAdministrator` manifesti gömüldüğü için bin hedefinde test yoktur (`test = false`).
+Tüm testler kütüphanededir.
+
+Tepsi uygulaması `tray` Cargo feature'ının arkasındadır (varsayılan olarak açık). Modülü: `src/tray/`.
+
+## Sorumluluk reddi
+
+Kapıkulu; ağ protokolleri ve DPI (derin paket incelemesi) üzerine eğitim ve araştırma amacıyla geliştirilmiş,
+açık kaynaklı bir yazılımdır. Kullanarak aşağıdakileri kabul etmiş olursunuz:
+
+1. **Sorumluluk kullanıcıya aittir.** Yazılımı nasıl ve ne amaçla kullandığınızdan, bulunduğunuz ülkenin
+   mevzuatına ve internet servis sağlayıcınızın sözleşmesine uymaktan yalnızca siz sorumlusunuz.
+2. **Hukuka aykırı kullanım amaçlanmamıştır.** Yazılım; yasa dışı içeriğe (ör. yasa dışı bahis, telif hakkı
+   ihlali, müstehcenlik) erişmek, suç işlemek veya başkalarına zarar vermek için tasarlanmamıştır ve bu amaçlarla
+   kullanılması desteklenmez. Geliştirici, yazılımın kötüye kullanımını onaylamaz ve teşvik etmez.
+3. **Garanti yoktur.** Yazılım "OLDUĞU GİBİ" sunulur. Çalışacağı, belirli bir amaca uygun olduğu veya hatasız
+   olduğu garanti edilmez. Kullanımından doğabilecek doğrudan veya dolaylı zararlardan (veri kaybı, bağlantı
+   sorunları, sistem arızası, hukuki sonuçlar dahil) geliştirici sorumlu tutulamaz. Ayrıntılar için bkz.
+   [LICENSE](LICENSE).
+4. **Gizlilik veya anonimlik sağlamaz.** Kapıkulu bir VPN değildir. Trafiğinizi şifrelemez, IP adresinizi
+   gizlemez; ziyaret ettiğiniz adresler internet servis sağlayıcınız tarafından görülebilir.
+5. **Bağlantısızlık.** Kapıkulu; WinDivert veya adı geçen herhangi bir şirket ya da projeyle
+   bağlantılı değildir; onlar tarafından onaylanmamıştır. Adı geçen markalar sahiplerine aittir.
+6. **Mevzuat değişebilir.** Bu tür araçlarla ilgili yasal düzenlemeler zaman içinde değişebilir. Güncel durumu
+   takip etmek kullanıcının sorumluluğundadır. Bu belge hukuki tavsiye değildir.
+
+Bu koşulları kabul etmiyorsanız yazılımı kullanmayın ve dağıtmayın.
+
+## Lisans notları
+
+- **Kapıkulu** MIT lisansıyla dağıtılır, bkz. [LICENSE](LICENSE).
+- **WinDivert**, Basil00 tarafından geliştirilmiştir ve **LGPL v3** veya **GPL v2** (tercihinize göre) ile
+  lisanslıdır. Kapıkulu, WinDivert'i dinamik olarak (çalışma anında `WinDivert.dll`) kullanır ve WinDivert
+  kaynak kodunu içermez. WinDivert ikili dosyalarını dağıtıyorsanız lisans metnini de yanlarında dağıtın
+  (WinDivert zip'indeki `LICENSE`).
+- Kapıkulu başka bir DPI atlatma aracından kod içermez. Teknikler bağımsız olarak uygulanmıştır.
