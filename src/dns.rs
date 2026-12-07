@@ -27,6 +27,32 @@ pub struct DnsRedirect {
     track: ConnTrack<Key, SocketAddr>,
 }
 
+/// Giden DNS sorgusu için yapılacak iş.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DnsAction {
+    /// Bu paketi (hedefi değiştirilmiş sorgu) gönder.
+    Redirect(Vec<u8>),
+    /// Sorgu yönlendirilemiyor; düşür.
+    Drop,
+}
+
+/// Sadece yerel ağda geçerli bir IPv6 adresi mi (fe80::/10 ya da fc00::/7)?
+fn is_local_v6(a: IpAddr) -> bool {
+    match a {
+        IpAddr::V6(v6) => {
+            let s = v6.segments()[0];
+            (s & 0xffc0) == 0xfe80 || (s & 0xfe00) == 0xfc00
+        }
+        IpAddr::V4(_) => false,
+    }
+}
+
+/// `src` adresinden çıkan bir paket `dst`'ye varabilir mi? Yerel IPv6
+/// adresinden internetteki bir adrese giden paket yolda atılıyor.
+fn routable_from(src: IpAddr, dst: IpAddr) -> bool {
+    !is_local_v6(src) || is_local_v6(dst)
+}
+
 fn txid(payload: &[u8]) -> Option<u16> {
     if payload.len() < DNS_HEADER_LEN {
         return None;
@@ -50,8 +76,9 @@ impl DnsRedirect {
         }
     }
 
-    /// Giden DNS sorgusunu yönlendirir ve değiştirilmiş paketi döndürür.
-    pub fn outbound(&self, buf: &[u8], pkt: &Packet) -> Option<Vec<u8>> {
+    /// Giden DNS sorgusunu yönlendirir. Yönlendirilemeyecek bir sorguysa
+    /// düşürülmesini ister, ilgilenmediğimiz bir paketse `None` döner.
+    pub fn outbound(&self, buf: &[u8], pkt: &Packet) -> Option<DnsAction> {
         let u = pkt.udp()?;
         if u.dst_port != DNS_PORT {
             return None;
@@ -61,6 +88,15 @@ impl DnsRedirect {
             return None; // zaten hedefe gidiyor
         }
         let id = txid(pkt.payload(buf))?;
+        if !routable_from(pkt.ip.src, target.ip()) {
+            // Mesela telefonun hotspot'u DNS sunucusu olarak fe80:: ile başlayan
+            // yerel bir adres veriyor; Windows sorguyu da yerel adresinden
+            // yolluyor. Böyle bir paketi internetteki sunucuya yönlendirirsek
+            // hiçbir yere varmaz. Olduğu gibi geçirirsek de ISS'nin DNS'ine
+            // gidip sahte cevap alır. Düşürüyoruz: Windows bir saniye sonra
+            // diğer (IPv4) sunucuyu deniyor, o sorgu da yönlendiriliyor.
+            return Some(DnsAction::Drop);
+        }
         let mut out = buf.get(..pkt.ip.total_len)?.to_vec();
         if !(ip::set_dst(&mut out, target.ip())
             && udp::set_dst_port(&mut out, u.offset, target.port())
@@ -76,7 +112,7 @@ impl DnsRedirect {
             },
             SocketAddr::new(pkt.ip.dst, u.dst_port),
         );
-        Some(out)
+        Some(DnsAction::Redirect(out))
     }
 
     /// Gelen DNS cevabının kaynağını asıl sunucuya geri çevirir.
@@ -113,6 +149,39 @@ mod tests {
     use crate::parse::testutil;
     use std::net::Ipv4Addr;
 
+    fn redirect(d: &DnsRedirect, q: &[u8]) -> Vec<u8> {
+        match d.outbound(q, &Packet::parse(q).unwrap()) {
+            Some(DnsAction::Redirect(p)) => p,
+            other => panic!("yönlendirme bekleniyordu: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn link_local_query_dropped_not_redirected() {
+        let d = DnsRedirect::new(None, Some(SocketAddrV6::new(testutil::v6(99), 1253, 0, 0)));
+        // Kaynak ve hedef fe80:: (hotspot'un verdiği yerel DNS sunucusu).
+        let mut q = testutil::ipv6_udp(1, 53, 4000, 53, &query(9));
+        q[8..10].copy_from_slice(&[0xfe, 0x80]);
+        q[24..26].copy_from_slice(&[0xfe, 0x80]);
+        checksum::recompute(&mut q);
+        assert_eq!(
+            d.outbound(&q, &Packet::parse(&q).unwrap()),
+            Some(DnsAction::Drop)
+        );
+        assert_eq!(d.tracked(), 0);
+        // fd00:: (ULA) kaynak da internete çıkamaz.
+        q[8..10].copy_from_slice(&[0xfd, 0x00]);
+        checksum::recompute(&mut q);
+        assert_eq!(
+            d.outbound(&q, &Packet::parse(&q).unwrap()),
+            Some(DnsAction::Drop)
+        );
+        // IPv4 her zaman yönlendirilir.
+        let d4 = DnsRedirect::new(Some("77.88.8.8:1253".parse().unwrap()), None);
+        let q4 = testutil::ipv4_udp([172, 20, 10, 2], [172, 20, 10, 1], 5000, 53, &query(3));
+        redirect(&d4, &q4);
+    }
+
     fn query(id: u16) -> Vec<u8> {
         let mut q = id.to_be_bytes().to_vec();
         q.extend_from_slice(&[1, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
@@ -130,7 +199,7 @@ mod tests {
             53,
             &query(0xabcd),
         );
-        let out = d.outbound(&q, &Packet::parse(&q).unwrap()).unwrap();
+        let out = redirect(&d, &q);
         let op = Packet::parse(&out).unwrap();
         assert_eq!(op.ip.dst, IpAddr::V4(Ipv4Addr::new(77, 88, 8, 8)));
         assert_eq!(op.udp().unwrap().dst_port, 1253);
@@ -166,7 +235,7 @@ mod tests {
         );
 
         let q = testutil::ipv6_udp(1, 53, 4000, 53, &query(7));
-        let out = d.outbound(&q, &Packet::parse(&q).unwrap()).unwrap();
+        let out = redirect(&d, &q);
         assert_eq!(
             Packet::parse(&out).unwrap().ip.dst,
             IpAddr::V6(testutil::v6(99))

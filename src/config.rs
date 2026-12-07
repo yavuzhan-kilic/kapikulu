@@ -14,7 +14,7 @@ Kullanım: {usage}
 {all-args}{after-help}";
 
 const AFTER_HELP: &str = "\
-Hiçbir teknik bayrağı verilmezse -9 profili kullanılır.
+Hiçbir teknik bayrağı verilmezse --preset turkey kullanılır.
 Profil verildiğinde ayrıca verilen bayraklar profile eklenir/üzerine yazılır.
 Ayrıntılar ve sorun giderme için README.md dosyasına bakın.";
 
@@ -163,7 +163,7 @@ pub struct RunOpts {
         short = '9',
         group = "profile",
         help_heading = "Profiller",
-        help = "-8 ile aynı + --block-quic (varsayılan)"
+        help = "-8 ile aynı + --block-quic"
     )]
     pub p9: bool,
     #[arg(
@@ -455,7 +455,10 @@ impl Profile {
                 c.host_remove_space = true;
                 c.auto_ttl = true;
                 c.set_ttl = Some(5);
-                c.wrong_chksum = true;
+                // --wrong-chksum bilerek yok. Bazı ağlarda (mesela telefon
+                // hotspot'u) yoldaki NAT checksum'ı yeniden hesaplıyor; bozuk
+                // checksum'lı sahte paket düzelip sunucuya varıyor ve sunucu
+                // bağlantıyı kesiyor. TTL'i düşük sahte paketler yetiyor.
                 c.block_quic = true;
                 c.dns_v4 = Some(SocketAddrV4::new(Ipv4Addr::new(77, 88, 8, 8), 1253));
                 c.dns_v6 = Some(SocketAddrV6::new(
@@ -503,11 +506,11 @@ impl RunOpts {
 
 impl Config {
     /// CLI seçeneklerinden ayarları çıkarır. Önce profil uygulanır (profil yoksa ve
-    /// hiç teknik seçilmemişse -9), sonra elle verilen bayraklar üstüne yazılır.
+    /// hiç teknik seçilmemişse turkey), sonra elle verilen bayraklar üstüne yazılır.
     pub fn from_opts(o: &RunOpts) -> Result<Config, String> {
         let mut c = match o.profile() {
             Some(p) => p.config(),
-            None if !o.any_technique() => Profile::Legacy(9).config(),
+            None if !o.any_technique() => Profile::Turkey.config(),
             None => Config::default(),
         };
         c.passive |= o.passive;
@@ -644,14 +647,14 @@ mod tests {
     }
 
     #[test]
-    fn default_is_profile_9() {
+    fn default_is_turkey() {
         let cli = parse(&[]).unwrap();
         let c = Config::from_opts(&cli.opts).unwrap();
-        assert_eq!(c, Profile::Legacy(9).config());
+        assert_eq!(c, Profile::Turkey.config());
         // Sadece -v ya da kara liste vermek varsayılan profili değiştirmemeli
         let cli = parse(&["-v", "--blacklist", "x.txt"]).unwrap();
         let c = Config::from_opts(&cli.opts).unwrap();
-        assert!(c.block_quic && c.verbose && c.blacklist.len() == 1);
+        assert!(c.block_quic && c.dns_v4.is_some() && c.verbose && c.blacklist.len() == 1);
     }
 
     #[test]
@@ -682,7 +685,9 @@ mod tests {
         let c = Config::from_opts(&cli.opts).unwrap();
         assert_eq!(c.https_frag, Some(7));
         assert_eq!(c.dns_v4, Some("1.1.1.1:53".parse().unwrap()));
-        assert!(c.split_at_sni && c.auto_ttl && c.wrong_chksum);
+        assert!(c.split_at_sni && c.auto_ttl && c.set_ttl.is_some());
+        // Bazı ağlarda bütün HTTPS'i bozduğu için turkey'de yok.
+        assert!(!c.wrong_chksum);
         assert!(c.dns_v6.is_some());
     }
 

@@ -16,7 +16,7 @@ use tracing::{debug, trace};
 use crate::blacklist::Blacklist;
 use crate::config::Config;
 use crate::conntrack::ConnTrack;
-use crate::dns::DnsRedirect;
+use crate::dns::{DnsAction, DnsRedirect};
 use crate::parse::{Packet, TcpHeader, Transport, checksum, http, tcp, tls};
 use autottl::TtlKey;
 use fake::FakeKind;
@@ -95,10 +95,21 @@ impl Pipeline {
             (Transport::Tcp(t), false) => self.inbound_tcp(buf, &pkt, t),
             (Transport::Udp(u), true) => {
                 if let Some(d) = &self.dns
-                    && let Some(out) = d.outbound(buf, &pkt)
+                    && let Some(action) = d.outbound(buf, &pkt)
                 {
-                    debug!("dns: {} -> yönlendirildi", pkt.ip.dst);
-                    return Verdict::Replace(vec![out]);
+                    return match action {
+                        DnsAction::Redirect(out) => {
+                            debug!("dns: {} -> yönlendirildi", pkt.ip.dst);
+                            Verdict::Replace(vec![out])
+                        }
+                        DnsAction::Drop => {
+                            debug!(
+                                "dns: {} -> yönlendirilemiyor (yerel IPv6 adresi), düşürüldü",
+                                pkt.ip.dst
+                            );
+                            Verdict::Drop
+                        }
+                    };
                 }
                 if self.cfg.block_quic && u.dst_port == 443 {
                     trace!("quic engellendi: {}", pkt.ip.dst);

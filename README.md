@@ -140,11 +140,8 @@ olabilir; sürükleyip görev çubuğuna bırakabilirsiniz.
 Komut istemini veya PowerShell'i **Yönetici olarak çalıştır** ile açın:
 
 ```powershell
-# Varsayılan (-9 profili)
+# Varsayılan (--preset turkey ile aynı)
 kapikulu.exe
-
-# Türkiye profili
-kapikulu.exe --preset turkey
 
 # Türkiye profili + ayrıntılı günlük
 kapikulu.exe --preset turkey -v
@@ -168,7 +165,7 @@ ardından WinDivert tutamacı kapatılır. Takılı paket kalmaz.
 
 ### Profil ve bayrak birleştirme
 
-- Hiçbir teknik bayrağı verilmezse **-9** profili kullanılır.
+- Hiçbir teknik bayrağı verilmezse **`--preset turkey`** kullanılır.
 - Bir profil verildiğinde, ayrıca verdiğiniz bayraklar profile **eklenir**. Sayısal değerlerde
   (`--https-frag`, `--set-ttl`, DNS adresi gibi) sizin verdiğiniz değer profilinkinin yerine geçer.
 - Profil vermeden tek bir teknik bayrağı verirseniz (ör. `--https-frag 2`), yalnızca verdiğiniz teknikler
@@ -202,8 +199,12 @@ teknik uygulanmaz. DNS yönlendirme ve QUIC engelleme kara listeden bağımsız 
 | `-6` | `-p --http-frag 2 --https-frag 2 --wrong-seq --reverse-frag` |
 | `-7` | `-p --http-frag 2 --https-frag 2 --wrong-chksum --reverse-frag` |
 | `-8` | `-p --http-frag 2 --https-frag 2 --wrong-seq --wrong-chksum --reverse-frag` |
-| `-9` | `-8` ile aynı + `--block-quic` (**varsayılan**) |
-| `--preset turkey` | aşağıya bakın |
+| `-9` | `-8` ile aynı + `--block-quic` |
+| `--preset turkey` | aşağıya bakın (**varsayılan**) |
+
+`--wrong-chksum` kullanan profiller (`-7`, `-8`, `-9`) bazı ağlarda, mesela telefon hotspot'unda, bütün HTTPS
+bağlantılarını bozabilir. Yoldaki NAT checksum'ı yeniden hesaplayınca sahte paket sunucuya varıyor ve sunucu
+bağlantıyı kesiyor.
 
 ### `--preset turkey`
 
@@ -216,10 +217,9 @@ teknik uygulanmaz. DNS yönlendirme ve QUIC engelleme kara listeden bağımsız 
 | `-r -s` | açık | `Host:` → `hoSt:`, `Host:` sonrasındaki boşluk kaldırılır |
 | `--auto-ttl` | delta 2, min 3, max 10 | Sahte paketin DPI'a ulaşması, sunucuya ulaşmaması için |
 | `--set-ttl` | 5 | Auto-TTL tahmini yapılamazsa (SYN-ACK görülmediyse) kullanılır |
-| `--wrong-chksum` | açık | İkinci bir sahte paket: sunucu bozuk checksum'ı atar |
 | `--block-quic` | açık | Tarayıcı HTTP/3 yerine TCP kullanır, teknikler uygulanabilir |
 | `--dns-addr` / `--dns-port` | `77.88.8.8:1253` | Yandex DNS'in standart dışı portu. ISS'nin 53. porttaki DNS'e müdahalesini atlatır |
-| `--dnsv6-addr` / `--dnsv6-port` | `[2a02:6b8::feed:0ff]:1253` | Aynısının IPv6 karşılığı |
+| `--dnsv6-addr` / `--dnsv6-port` | `[2a02:6b8::feed:0ff]:1253` | Aynısının IPv6 karşılığı. Yerel bir IPv6 adresinden (`fe80::`, ör. telefon hotspot'u) giden sorgular yönlendirilemediği için düşürülür; Windows birkaç saniye içinde IPv4 DNS'e geçer |
 
 Bu değerler, Türkiye'de DPI atlatma araçlarıyla yaygın olarak kullanılan ayarlardan esinlenmiştir.
 **Çalışacağı garanti edilmez.** ISS'ler yöntemlerini değiştirir, Yandex de 1253 portunu kapatabilir.
