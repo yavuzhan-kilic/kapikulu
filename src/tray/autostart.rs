@@ -78,6 +78,33 @@ fn write_temp_unique(bytes: &[u8]) -> std::io::Result<std::path::PathBuf> {
     Err(last_err.unwrap_or_else(|| std::io::Error::other("geçici dosya oluşturulamadı")))
 }
 
+/// Kayıtlı görevin çalıştırdığı exe. Görev yoksa `None`.
+pub fn target() -> Option<std::path::PathBuf> {
+    let out = schtasks(&["/Query", "/TN", TASK_NAME, "/XML"]).ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    // Çıktı tek baytlık kod sayfasında geliyor. Türkçe karakterli yollar bozuk
+    // okunabilir; o zaman yol korumalı sayılmaz ve görev silinir, bu güvenli taraf.
+    let xml = String::from_utf8_lossy(&out.stdout);
+    let cmd = command_from_xml(&xml)?;
+    Some(crate::install::command_exe(&cmd))
+}
+
+fn command_from_xml(xml: &str) -> Option<String> {
+    let start = xml.find("<Command>")? + "<Command>".len();
+    let end = start + xml[start..].find("</Command>")?;
+    Some(xml_unescape(&xml[start..end]))
+}
+
+fn xml_unescape(s: &str) -> String {
+    s.replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
 pub fn disable() -> Result<()> {
     check(schtasks(&["/Delete", "/TN", TASK_NAME, "/F"])?)
 }
@@ -184,6 +211,18 @@ mod tests {
         assert!(x.contains("<RunLevel>HighestAvailable</RunLevel>"));
         assert!(x.contains("<DisallowStartIfOnBatteries>false"));
         assert!(!task_xml("x.exe", "", "u").contains("<Arguments>"));
+    }
+
+    #[test]
+    fn reads_command_back_from_xml() {
+        let x = task_xml(r"C:\A & B\kapikulu-tray.exe", "-v", r"PC\Ali");
+        let cmd = command_from_xml(&x).unwrap();
+        assert_eq!(cmd, r#""C:\A & B\kapikulu-tray.exe""#);
+        assert_eq!(
+            crate::install::command_exe(&cmd),
+            std::path::PathBuf::from(r"C:\A & B\kapikulu-tray.exe")
+        );
+        assert_eq!(command_from_xml("<Task></Task>"), None);
     }
 
     #[test]

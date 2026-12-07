@@ -47,6 +47,51 @@ pub fn close_running_instance() {
     warn!("çalışan Kapıkulu 15 saniyede kapanmadı");
 }
 
+/// Eski sürümlerden kalmış, kullanıcının yazabildiği bir klasördeki exe'yi
+/// yönetici ya da SYSTEM yetkisiyle başlatan görev ve servisi siler.
+///
+/// 0.1.0 "Windows ile başlat"ı ve servisi exe nerede duruyorsa oradan
+/// kuruyordu (örneğin İndirilenler). O klasöre yönetici olmayan bir program da
+/// yazabildiği için, exe'yi değiştiren bir zararlı bir sonraki açılışta UAC
+/// sormadan yönetici olurdu. Yeni sürüm bunları sadece Program Files için
+/// kuruyor; eskilerden kalanları burada temizliyoruz.
+pub fn remove_unsafe_leftovers() {
+    let mut removed = Vec::new();
+    if let Some(exe) = autostart::target()
+        && !install::is_protected(&exe)
+    {
+        warn!(
+            "güvensiz yerdeki otomatik başlatma görevi siliniyor: {}",
+            exe.display()
+        );
+        match autostart::disable() {
+            Ok(()) => removed.push(format!("• Otomatik başlatma görevi ({})", exe.display())),
+            Err(e) => warn!("görev silinemedi: {e:#}"),
+        }
+    }
+    if let Some(exe) = crate::service::installed_exe()
+        && !install::is_protected(&exe)
+    {
+        warn!("güvensiz yerdeki servis kaldırılıyor: {}", exe.display());
+        crate::service::remove_if_installed();
+        if crate::service::installed_exe().is_none() {
+            removed.push(format!("• Kapıkulu servisi ({})", exe.display()));
+        }
+    }
+    if !removed.is_empty() {
+        message_box(
+            &format!(
+                "Eski bir Kapıkulu sürümünden kalan şu ayarlar güvenlik nedeniyle kaldırıldı:\n\n{}\n\n\
+                 Bu ayarlar, programı herkesin değiştirebileceği bir klasörden yönetici \
+                 yetkisiyle başlatıyordu. Kapıkulu'yu kurup \"Windows ile başlat\"ı \
+                 menüden yeniden açabilirsin.",
+                removed.join("\n")
+            ),
+            false,
+        );
+    }
+}
+
 fn launch(exe: &Path) -> Result<()> {
     let mut cmd = Command::new(exe);
     if let Some(dir) = exe.parent() {

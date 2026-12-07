@@ -573,6 +573,7 @@ pub fn run() -> Result<()> {
     if !capture::is_elevated() {
         bail!("Yönetici yetkisi gerekli. Exe'ye sağ tıklayıp 'Yönetici olarak çalıştır' deyin.");
     }
+    setup::remove_unsafe_leftovers();
 
     // Kurma / kaldırma komutları (Ayarlar → Uygulamalar → Kaldır da buraya gelir).
     match raw.first().map(String::as_str) {

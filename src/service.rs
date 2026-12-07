@@ -202,6 +202,18 @@ fn uninstall() -> Result<()> {
     Ok(())
 }
 
+/// Kurulu servisin çalıştırdığı exe. Servis yoksa `None`.
+pub fn installed_exe() -> Option<PathBuf> {
+    let cfg = open(ServiceAccess::QUERY_CONFIG)
+        .ok()?
+        .query_config()
+        .ok()?;
+    // executable_path aslında tam komut satırı (tırnaklı yol + argümanlar).
+    Some(crate::install::command_exe(
+        &cfg.executable_path.to_string_lossy(),
+    ))
+}
+
 /// Kapıkulu kaldırılırken servis de kuruluysa durdurup siler. Servis yoksa
 /// hiçbir şey yapmaz; hataları yutar (kaldırma yarıda kalmasın).
 pub fn remove_if_installed() {

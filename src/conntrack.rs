@@ -35,14 +35,22 @@ impl<K: Eq + Hash + Clone, V: Clone> ConnTrack<K, V> {
             let ttl = self.ttl;
             m.retain(|_, (_, t)| now.saturating_duration_since(*t) < ttl);
             if m.len() >= self.max_entries {
-                // Hâlâ yer yoksa en eski kaydı atıyoruz.
-                if let Some(oldest) = m
-                    .iter()
-                    .min_by_key(|(_, (_, t))| *t)
-                    .map(|(k, _)| k.clone())
-                {
-                    m.remove(&oldest);
-                }
+                // Hâlâ yer yoksa en eski 1/8'i tek seferde atıyoruz. Her eklemede
+                // tek kayıt atsaydık tablo dolu kaldıkça her paket bütün tabloyu
+                // tarardı; sahte paket seliyle paket döngüsü kilitlenebilirdi.
+                let evict = (self.max_entries / 8).max(1);
+                let mut times: Vec<Instant> = m.values().map(|(_, t)| *t).collect();
+                let (_, cutoff, _) = times.select_nth_unstable(evict - 1);
+                let cutoff = *cutoff;
+                let mut left = evict;
+                m.retain(|_, (_, t)| {
+                    if left > 0 && *t <= cutoff {
+                        left -= 1;
+                        false
+                    } else {
+                        true
+                    }
+                });
             }
         }
         m.insert(k, (v, now));
@@ -114,6 +122,38 @@ mod tests {
         // En yeniler kalmalı
         assert_eq!(t.get_at(&9, now), Some(9));
         assert_eq!(t.get_at(&0, now), None);
+    }
+
+    #[test]
+    fn full_table_evicts_in_batches() {
+        // Dolu tabloya eklemek, her seferinde bütün tabloyu taramamalı: bir
+        // taşmada 1/8 boşalıyor, sonraki eklemeler tarama yapmadan giriyor.
+        let t = ConnTrack::new(Duration::from_secs(120), 64);
+        let now = Instant::now();
+        for i in 0..64u32 {
+            t.insert_at(i, i, now + Duration::from_millis(u64::from(i)));
+        }
+        t.insert_at(1000, 0, now + Duration::from_secs(1));
+        assert_eq!(t.len(), 64 - 8 + 1);
+        // Atılanlar en eskiler olmalı.
+        assert_eq!(t.get_at(&7, now), None);
+        assert_eq!(t.get_at(&8, now), Some(8));
+    }
+
+    #[test]
+    #[ignore]
+    fn full_table_insert_cost() {
+        let t = ConnTrack::new(Duration::from_secs(120), 16_384);
+        for i in 0..16_384u32 {
+            t.insert(i, 0u8);
+        }
+        let start = Instant::now();
+        for i in 0..5_000u32 {
+            t.insert(100_000 + i, 0u8);
+        }
+        let took = start.elapsed();
+        eprintln!("5000 inserts into a full table took {took:?}");
+        assert!(took < Duration::from_millis(100), "{took:?}");
     }
 
     #[test]

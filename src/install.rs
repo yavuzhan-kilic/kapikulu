@@ -88,6 +88,17 @@ pub fn is_protected(path: &Path) -> bool {
     p.starts_with(&(pf + "\\"))
 }
 
+/// Bir komut satırının başındaki exe yolunu ayırır. Yol tırnaklıysa tırnak
+/// içini, değilse ilk boşluğa kadarını alır.
+pub fn command_exe(cmd: &str) -> PathBuf {
+    let cmd = cmd.trim();
+    let exe = match cmd.strip_prefix('"') {
+        Some(rest) => rest.split('"').next().unwrap_or(rest),
+        None => cmd.split_whitespace().next().unwrap_or(cmd),
+    };
+    PathBuf::from(exe)
+}
+
 /// Şu an çalışan exe, kurulu kopya mı?
 pub fn running_installed() -> bool {
     let (Ok(cur), Some(dir)) = (std::env::current_exe(), install_dir()) else {
@@ -383,6 +394,19 @@ mod tests {
     #[test]
     fn ps_quote_escapes() {
         assert_eq!(ps_quote(r"C:\Ali'nin\x"), r"'C:\Ali''nin\x'");
+    }
+
+    #[test]
+    fn command_exe_splits_path() {
+        assert_eq!(
+            command_exe(r#""C:\Users\a b\k.exe" service run -v"#),
+            PathBuf::from(r"C:\Users\a b\k.exe")
+        );
+        assert_eq!(
+            command_exe(r"C:\x\k.exe service run"),
+            PathBuf::from(r"C:\x\k.exe")
+        );
+        assert_eq!(command_exe(r#" "C:\k.exe" "#), PathBuf::from(r"C:\k.exe"));
     }
 
     #[test]
