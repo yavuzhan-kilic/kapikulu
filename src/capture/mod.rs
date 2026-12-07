@@ -158,7 +158,11 @@ fn flush_dns_cache() {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    match Command::new("ipconfig")
+    let Some(ipconfig) = crate::systool::path("ipconfig.exe") else {
+        warn!("System32 bulunamadı; DNS önbelleği temizlenmedi");
+        return;
+    };
+    match Command::new(ipconfig)
         .arg("/flushdns")
         .stdout(Stdio::null())
         .stderr(Stdio::null())

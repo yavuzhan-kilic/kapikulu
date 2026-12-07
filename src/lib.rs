@@ -12,6 +12,7 @@ pub mod icon_art;
 pub mod logging;
 pub mod parse;
 pub mod service;
+pub mod systool;
 pub mod techniques;
 #[cfg(feature = "tray")]
 pub mod tray;

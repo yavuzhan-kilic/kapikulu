@@ -18,7 +18,8 @@ pub const TASK_NAME: &str = "Kapikulu";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 fn schtasks(args: &[&str]) -> Result<std::process::Output> {
-    Command::new("schtasks")
+    let exe = crate::systool::path("schtasks.exe").context("System32 bulunamadı")?;
+    Command::new(exe)
         .args(args)
         .stdin(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
@@ -33,15 +34,48 @@ pub fn is_enabled() -> bool {
 pub fn enable(exe: &Path, args: &[String]) -> Result<()> {
     let user = current_user().context("kullanıcı adı bulunamadı")?;
     let xml = task_xml(&exe.to_string_lossy(), &join_args(args), &user);
-    let path = std::env::temp_dir().join("kapikulu-gorev.xml");
     // Görev XML'i BOM'lu UTF-16 olmak zorunda.
     let mut bytes = vec![0xFF, 0xFE];
     bytes.extend(xml.encode_utf16().flat_map(u16::to_le_bytes));
-    std::fs::write(&path, bytes).context("görev dosyası yazılamadı")?;
+    let path = write_temp_unique(&bytes).context("görev dosyası yazılamadı")?;
     let path_s = path.to_string_lossy().into_owned();
     let out = schtasks(&["/Create", "/TN", TASK_NAME, "/XML", &path_s, "/F"]);
     let _ = std::fs::remove_file(&path);
     check(out?)
+}
+
+/// Geçici klasörde tahmin edilemeyen adla YENİ bir dosya oluşturup yazar.
+///
+/// Sabit bir ad kullansaydık, aynı kullanıcı adına çalışan (yönetici olmayan)
+/// başka bir program o dosyayı önceden hazırlayıp içine kendi komutunu
+/// koyabilir, biz de onu en yüksek yetkiyle görev olarak kaydederdik.
+/// `create_new` sayesinde dosya önceden varsa yazmıyoruz, hata veriyoruz.
+fn write_temp_unique(bytes: &[u8]) -> std::io::Result<std::path::PathBuf> {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    use std::io::Write;
+
+    let dir = std::env::temp_dir();
+    let mut last_err = None;
+    for _ in 0..8 {
+        // RandomState her seferinde işletim sisteminden rastgele tohum alır.
+        let mut h = RandomState::new().build_hasher();
+        h.write_u32(std::process::id());
+        let name = format!("kapikulu-{:016x}.xml", h.finish());
+        let path = dir.join(name);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut f) => {
+                f.write_all(bytes)?;
+                return Ok(path);
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("geçici dosya oluşturulamadı")))
 }
 
 pub fn disable() -> Result<()> {

@@ -150,8 +150,11 @@ fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
 
 fn load() -> Result<&'static Api, Error> {
     let r = API.get_or_init(|| {
-        // Önce exe'nin yanındaki DLL'e bakıyoruz, sonra standart arama yoluna.
+        // DLL'i sadece exe'nin yanından, tam yoluyla yüklüyoruz. Windows'un
+        // standart arama yoluna (geçerli klasör, PATH) bırakırsak, oraya
+        // konmuş sahte bir WinDivert.dll yönetici yetkisiyle çalışabilir.
         let mut module = std::ptr::null_mut();
+        let mut code = ERROR_FILE_NOT_FOUND;
         if let Ok(exe) = std::env::current_exe()
             && let Some(dir) = exe.parent()
         {
@@ -159,15 +162,20 @@ fn load() -> Result<&'static Api, Error> {
             if p.exists() {
                 // SAFETY: null ile biten geniş dize veriyoruz.
                 module = unsafe { LoadLibraryW(wide(p.as_os_str()).as_ptr()) };
+                if module.is_null() {
+                    // SAFETY: düz Win32 çağrısı.
+                    code = unsafe { GetLastError() };
+                }
             }
         }
-        if module.is_null() {
+        if module.is_null() && cfg!(test) {
+            // Sadece testlerde: test exe'si başka klasörde olduğu için DLL'i
+            // PATH'ten buluyoruz (bkz. filter.rs'deki `--ignored` test).
             // SAFETY: null ile biten geniş dize.
             module = unsafe { LoadLibraryW(wide("WinDivert.dll".as_ref()).as_ptr()) };
         }
         if module.is_null() {
-            // SAFETY: düz Win32 çağrısı.
-            return Err(Error::DllNotFound(unsafe { GetLastError() }));
+            return Err(Error::DllNotFound(code));
         }
         macro_rules! sym {
             ($name:literal, $ty:ty) => {{
