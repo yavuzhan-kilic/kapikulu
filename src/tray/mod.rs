@@ -1,17 +1,23 @@
 //! Bildirim alanı (tepsi) uygulaması, yani `kapikulu-tray.exe`.
 //!
 //! Konsol penceresi açmıyor, saatin yanında bir simge gösteriyor. Menüden motoru
-//! açıp kapatabiliyor, "Windows ile başlat"ı ayarlayabiliyor, günlüğü
-//! açabiliyorsun. Argümansız açılırsa `--preset turkey` kullanıyor, argüman
-//! verilirse `kapikulu.exe` ile aynı seçenekleri kabul ediyor.
+//! açıp kapatabiliyor, ayarı (profili) seçebiliyor, bağlantı testini
+//! çalıştırabiliyor, "Windows ile başlat"ı ayarlayabiliyor, günlüğü
+//! açabiliyorsun. Argümansız açılırsa menüden seçilen profili (ilk açılışta
+//! `turkey`) kullanıyor, argüman verilirse `kapikulu.exe` ile aynı seçenekleri
+//! kabul ediyor ve profil menüsü kapanıyor.
 //!
 //! Yapısı şöyle: tek bir UI thread'i (gizli pencere ve mesaj döngüsü) ve motor
 //! çalışırken bir de motor thread'i var. Motor beklenmedik şekilde durursa
 //! (mesela WinDivert hata verirse) motor thread'i pencereye haber veriyor.
+//! Bağlantı testi ve güncelleme kontrolü de kendi thread'lerinde çalışıp
+//! bitince pencereye mesaj bırakıyor.
 
 pub mod autostart;
+mod autotest;
 pub mod icon;
 pub mod setup;
+mod update;
 mod wizard;
 mod wizard_ids;
 
@@ -37,21 +43,28 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
     DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, HICON, IDCANCEL, IDYES,
     MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_SETFOREGROUND, MB_YESNO,
-    MB_YESNOCANCEL, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, PostMessageW,
-    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SW_SHOWNORMAL, SetForegroundWindow,
-    SetMenuDefaultItem, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-    TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_ENDSESSION, WM_LBUTTONUP, WM_NULL,
-    WM_RBUTTONUP, WNDCLASSW,
+    MB_YESNOCANCEL, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MFT_RADIOCHECK, MSG,
+    MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
+    SW_SHOWNORMAL, SetForegroundWindow, SetMenuDefaultItem, TPM_BOTTOMALIGN, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_DESTROY,
+    WM_ENDSESSION, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
 };
 
 use crate::capture::{self, Engine, ShutdownHandle};
-use crate::config::{Config, PresetName, RunOpts};
-use crate::logging;
+use crate::config::{Config, PresetName, Profile, RunOpts};
+use crate::{logging, settings};
 
 const APP_NAME: &str = "Kapıkulu";
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_ENGINE_DONE: u32 = WM_APP + 2;
+const WM_TEST_DONE: u32 = WM_APP + 3;
+const WM_UPDATE: u32 = WM_APP + 4;
 const TRAY_ID: u32 = 1;
+/// Kullanıcı balon bildirimine tıkladı (WM_USER + 5).
+const NIN_BALLOONUSERCLICK: u32 = 0x0405;
+/// Güncelleme kontrolü açılıştan ne kadar sonra yapılsın. Hemen yapmıyoruz,
+/// motor yeni başlamışken ve ağ daha oturmamışken istek atmanın anlamı yok.
+const UPDATE_DELAY: std::time::Duration = std::time::Duration::from_secs(15);
 
 const ID_TOGGLE: usize = 1;
 const ID_AUTOSTART: usize = 2;
@@ -59,6 +72,15 @@ const ID_LOG: usize = 3;
 const ID_EXIT: usize = 4;
 const ID_INSTALL: usize = 5;
 const ID_UNINSTALL: usize = 6;
+const ID_TEST: usize = 7;
+const ID_UPDATE: usize = 8;
+/// Profil menüsü: `ID_PROFILE_BASE + PresetName::ALL içindeki sıra`.
+const ID_PROFILE_BASE: usize = 100;
+
+/// Test thread'inin sonucu, WM_TEST_DONE gelince UI thread'i alıyor.
+static TEST_REPORT: Mutex<Option<autotest::Report>> = Mutex::new(None);
+/// Güncelleme thread'inin bulduğu sürüm etiketi.
+static UPDATE_TAG: Mutex<Option<String>> = Mutex::new(None);
 
 /// Gizli pencerenin sınıf adı (kurulum, çalışan kopyayı bununla bulup kapatıyor).
 pub(crate) const CLASS_NAME: &str = "KapikuluTrayWindow";
@@ -161,6 +183,27 @@ struct App {
     /// Program Files'taki kurulu kopya mı? Değilse otomatik başlatma
     /// yerine "Bilgisayara kur" gösteriliyor.
     installed: bool,
+    /// Menüden seçilen profil. Komut satırından özel ayar verildiyse `None`,
+    /// o zaman profil menüsü ve bağlantı testi kapalı.
+    profile: Option<PresetName>,
+    /// Bağlantı testi sürüyor mu?
+    testing: bool,
+    /// Yeni sürüm bulunduysa etiketi.
+    update: Option<String>,
+    /// Son gösterilen balon güncelleme balonu muydu? (Tıklanınca sayfayı açmak için.)
+    update_balloon: bool,
+}
+
+/// Menüyü çizmek için gereken durum. Menü modal olduğu için `App`'i ödünç
+/// almadan, kopyası üzerinden çalışıyoruz.
+#[derive(Clone)]
+struct MenuState {
+    running: bool,
+    autostart: bool,
+    installed: bool,
+    profile: Option<PresetName>,
+    testing: bool,
+    update: Option<String>,
 }
 
 thread_local! {
@@ -183,6 +226,17 @@ impl App {
         self.engine.is_some()
     }
 
+    fn menu_state(&self) -> MenuState {
+        MenuState {
+            running: self.running(),
+            autostart: self.autostart,
+            installed: self.installed,
+            profile: self.profile,
+            testing: self.testing,
+            update: self.update.clone(),
+        }
+    }
+
     fn notify_data(&self) -> NOTIFYICONDATAW {
         // SAFETY: düz bir C yapısı, sıfırla başlatmak geçerli.
         let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
@@ -196,7 +250,9 @@ impl App {
         } else {
             self.icon_off
         };
-        let tip = if self.running() {
+        let tip = if self.testing {
+            format!("{APP_NAME}: bağlantı test ediliyor")
+        } else if self.running() {
             format!("{APP_NAME}: etkin")
         } else {
             format!("{APP_NAME}: durduruldu")
@@ -226,7 +282,7 @@ impl App {
     }
 
     /// Simgenin üstünde balon bildirimi gösterir (modal değil).
-    fn balloon(&self, title: &str, text: &str, error: bool) {
+    fn balloon(&mut self, title: &str, text: &str, error: bool) {
         let mut nid = self.notify_data();
         nid.uFlags |= NIF_INFO;
         nid.dwInfoFlags = if error { NIIF_ERROR } else { NIIF_INFO };
@@ -234,6 +290,87 @@ impl App {
         copy_wstr(&mut nid.szInfo, text);
         // SAFETY: nid tamamen dolu.
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) };
+        self.update_balloon = false;
+    }
+
+    fn on_update(&mut self, tag: String) {
+        info!("yeni sürüm var: {tag}");
+        self.balloon(
+            &format!("Kapıkulu {tag} çıktı"),
+            "İndirme sayfasını açmak için tıklayın.",
+            false,
+        );
+        self.update_balloon = true;
+        self.update = Some(tag);
+    }
+
+    /// Profili kaydeder ve uygular. Motor çalışıyorsa yeni ayarla yeniden başlar.
+    fn set_profile(&mut self, p: PresetName) -> Result<()> {
+        settings::set_profile(p)?;
+        let mut cfg = Profile::Preset(p).config();
+        cfg.verbose = self.cfg.verbose;
+        self.cfg = cfg;
+        self.profile = Some(p);
+        info!("tepsi: profil {}", p.key());
+        if self.running() {
+            self.stop();
+            self.start()?;
+        }
+        Ok(())
+    }
+
+    /// Bağlantı testini arka planda başlatır. Test kendi motorlarını
+    /// çalıştırdığı için önce bizimkini durduruyoruz.
+    fn begin_test(&mut self) -> Result<()> {
+        if self.testing {
+            return Ok(());
+        }
+        self.stop();
+        let hwnd = self.hwnd as usize;
+        let verbose = self.cfg.verbose;
+        std::thread::Builder::new()
+            .name("kapikulu-test".into())
+            .spawn(move || {
+                let report = autotest::run(verbose);
+                if let Ok(mut g) = TEST_REPORT.lock() {
+                    *g = Some(report);
+                }
+                // SAFETY: bkz. start().
+                unsafe { PostMessageW(hwnd as HWND, WM_TEST_DONE, 0, 0) };
+            })
+            .context("test thread'i başlatılamadı")?;
+        self.testing = true;
+        self.update_icon();
+        self.balloon(
+            "Bağlantı test ediliyor",
+            "Ayarlar tek tek deneniyor, yarım dakika kadar sürer.",
+            false,
+        );
+        Ok(())
+    }
+
+    /// Test bitti: en iyi profili kaydedip motoru başlatır. Gösterilecek özeti
+    /// döner (mesaj kutusu modal, burada açamayız).
+    fn finish_test(&mut self, report: &autotest::Report) -> String {
+        self.testing = false;
+        let mut text = autotest::summary(report);
+        if let Some(best) = report.best
+            && let Err(e) = settings::set_profile(best)
+        {
+            text.push_str(&format!("\n\nAyar kaydedilemedi: {e:#}"));
+        }
+        if let Some(best) = report.best {
+            let mut cfg = Profile::Preset(best).config();
+            cfg.verbose = self.cfg.verbose;
+            self.cfg = cfg;
+            self.profile = Some(best);
+        }
+        if let Err(e) = self.start() {
+            error!("başlatılamadı: {e:#}");
+            text.push_str(&format!("\n\nKapıkulu başlatılamadı: {e:#}"));
+        }
+        self.update_icon();
+        text
     }
 
     fn start(&mut self) -> Result<()> {
@@ -313,39 +450,82 @@ impl App {
 }
 
 /// Modal menüyü gösterir. Uygulama durumunu ödünç almadan çağırmak lazım.
-fn show_menu(hwnd: HWND, running: bool, autostart: bool, installed: bool) -> usize {
-    // SAFETY: menü bu fonksiyonda oluşturulup burada siliniyor, dizeler çağrı
-    // bitene kadar yaşıyor.
+fn show_menu(hwnd: HWND, s: &MenuState) -> usize {
+    // SAFETY: menüler bu fonksiyonda oluşturulup burada siliniyor (alt menü
+    // ana menüyle birlikte gidiyor), dizeler çağrı bitene kadar yaşıyor.
     unsafe {
         let menu = CreatePopupMenu();
         if menu.is_null() {
             return 0;
         }
-        let item = |flags: u32, id: usize, text: &str| {
+        let item = |m, flags: u32, id: usize, text: &str| {
             let t = wide(text);
-            AppendMenuW(menu, flags, id, t.as_ptr());
+            AppendMenuW(m, flags, id, t.as_ptr());
         };
         let check = |b: bool| if b { MF_CHECKED } else { 0 };
-        item(MF_STRING | check(running), ID_TOGGLE, "Etkin");
-        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-        if installed {
+        let gray = |b: bool| if b { MF_GRAYED } else { 0 };
+        if let Some(tag) = &s.update {
             item(
-                MF_STRING | check(autostart),
+                menu,
+                MF_STRING,
+                ID_UPDATE,
+                &format!("Yeni sürümü indir ({tag})"),
+            );
+            AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        }
+        if s.testing {
+            item(menu, MF_STRING | MF_GRAYED, 0, "Bağlantı test ediliyor...");
+        } else {
+            item(menu, MF_STRING | check(s.running), ID_TOGGLE, "Etkin");
+        }
+        // Özel komut satırı ayarıyla açıldıysa profil seçimi ve test kapalı:
+        // kullanıcının verdiği ayarı sessizce değiştirmeyelim.
+        let custom = s.profile.is_none();
+        let sub = CreatePopupMenu();
+        if !sub.is_null() {
+            for (i, p) in PresetName::ALL.iter().enumerate() {
+                item(
+                    sub,
+                    MF_STRING | MFT_RADIOCHECK | check(s.profile == Some(*p)) | gray(s.testing),
+                    ID_PROFILE_BASE + i,
+                    p.label(),
+                );
+            }
+            let label = if custom {
+                "Ayar (komut satırından)"
+            } else {
+                "Ayar"
+            };
+            item(menu, MF_POPUP | gray(custom), sub as usize, label);
+        }
+        item(
+            menu,
+            MF_STRING | gray(custom || s.testing),
+            ID_TEST,
+            "Bağlantımı test et",
+        );
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        if s.installed {
+            item(
+                menu,
+                MF_STRING | check(s.autostart),
                 ID_AUTOSTART,
                 "Windows ile başlat",
             );
         } else {
             // Otomatik başlatma sadece kurulu kopyada: kurulmamış exe kullanıcının
             // yazabildiği bir klasörde duruyor (bkz. install.rs).
-            item(MF_STRING, ID_INSTALL, "Bilgisayara kur...");
+            item(menu, MF_STRING, ID_INSTALL, "Bilgisayara kur...");
         }
-        item(MF_STRING, ID_LOG, "Günlüğü aç");
+        item(menu, MF_STRING, ID_LOG, "Günlüğü aç");
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-        if installed {
-            item(MF_STRING, ID_UNINSTALL, "Kaldır...");
+        if s.installed {
+            item(menu, MF_STRING, ID_UNINSTALL, "Kaldır...");
         }
-        item(MF_STRING, ID_EXIT, "Çıkış");
-        SetMenuDefaultItem(menu, ID_TOGGLE as u32, 0);
+        item(menu, MF_STRING, ID_EXIT, "Çıkış");
+        if !s.testing {
+            SetMenuDefaultItem(menu, ID_TOGGLE as u32, 0);
+        }
 
         let mut pt = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pt);
@@ -366,11 +546,64 @@ fn show_menu(hwnd: HWND, running: bool, autostart: bool, installed: bool) -> usi
     }
 }
 
+/// Sürüm sayfasını açar. Explorer üzerinden açıyoruz ki tarayıcı bizim
+/// yönetici yetkimizle değil, kullanıcının normal yetkisiyle çalışsın.
+fn open_releases_page() {
+    let url = update::releases_url();
+    let explorer = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("explorer.exe");
+    if let Err(e) = std::process::Command::new(explorer).arg(&url).spawn() {
+        message_box(&format!("Sayfa açılamadı:\n{url}\n\n{e}"), true);
+    }
+}
+
 fn handle_command(hwnd: HWND, cmd: usize) {
     match cmd {
+        ID_PROFILE_BASE.. => {
+            let Some(&p) = PresetName::ALL.get(cmd - ID_PROFILE_BASE) else {
+                return;
+            };
+            match with_app(|a| {
+                if a.testing || a.profile.is_none() || a.profile == Some(p) {
+                    return Ok(false);
+                }
+                a.set_profile(p).map(|()| true)
+            }) {
+                Some(Ok(true)) => {
+                    with_app(|a| a.balloon("Ayar değişti", p.label(), false));
+                }
+                Some(Err(e)) => {
+                    error!("profil değiştirilemedi: {e:#}");
+                    message_box(&format!("Ayar uygulanamadı:\n\n{e:#}"), true);
+                }
+                _ => {}
+            }
+        }
+        ID_TEST => {
+            if with_app(|a| a.profile.is_none()) == Some(true) {
+                return;
+            }
+            let go = ask(
+                "Bağlantı testi her ayarı sırayla birkaç saniye deneyip en çok siteyi \
+                 açanı seçer. Test sırasında internet kısa süre kesilip gelebilir.\n\n\
+                 Başlatılsın mı?",
+                false,
+            );
+            if go != Answer::Yes {
+                return;
+            }
+            if let Some(Err(e)) = with_app(App::begin_test) {
+                message_box(&format!("Test başlatılamadı:\n\n{e:#}"), true);
+            }
+        }
+        ID_UPDATE => open_releases_page(),
         ID_TOGGLE => {
             let r = with_app(|a| {
-                if a.running() {
+                if a.testing {
+                    Ok(())
+                } else if a.running() {
                     a.stop();
                     Ok(())
                 } else {
@@ -462,17 +695,36 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     match msg {
         WM_TRAY => {
             let ev = (lp as u32) & 0xFFFF;
-            if matches!(ev, WM_LBUTTONUP | WM_RBUTTONUP | WM_CONTEXTMENU)
-                && let Some((running, auto, inst)) =
-                    with_app(|a| (a.running(), a.autostart, a.installed))
+            if ev == NIN_BALLOONUSERCLICK {
+                if with_app(|a| std::mem::take(&mut a.update_balloon)) == Some(true) {
+                    open_releases_page();
+                }
+            } else if matches!(ev, WM_LBUTTONUP | WM_RBUTTONUP | WM_CONTEXTMENU)
+                && let Some(state) = with_app(|a| a.menu_state())
             {
-                let cmd = show_menu(hwnd, running, auto, inst);
+                let cmd = show_menu(hwnd, &state);
                 handle_command(hwnd, cmd);
             }
             0
         }
         WM_ENGINE_DONE => {
             with_app(|a| a.on_engine_done(wp));
+            0
+        }
+        WM_TEST_DONE => {
+            let report = TEST_REPORT.lock().ok().and_then(|mut g| g.take());
+            if let Some(report) = report
+                && let Some(text) = with_app(|a| a.finish_test(&report))
+            {
+                // Modal kutuyu App'i bıraktıktan sonra açıyoruz.
+                message_box(&text, report.best.is_none());
+            }
+            0
+        }
+        WM_UPDATE => {
+            if let Some(tag) = UPDATE_TAG.lock().ok().and_then(|mut g| g.take()) {
+                with_app(|a| a.on_update(tag));
+            }
             0
         }
         WM_ENDSESSION => {
@@ -495,20 +747,44 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     }
 }
 
-fn parse_config() -> Result<(Config, Vec<String>)> {
+/// Argüman yoksa kayıtlı profil (yoksa `turkey`). Sadece `-v` verildiyse de
+/// profil kullanılıyor; günlüğü ayrıntılı tutmak ayarı değiştirmesin.
+fn parse_config() -> Result<(Config, Vec<String>, Option<PresetName>)> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let opts = if args.is_empty() {
-        RunOpts {
-            preset: Some(PresetName::Turkey),
-            ..RunOpts::default()
-        }
-    } else {
-        TrayCli::try_parse()
-            .map_err(|e| anyhow::anyhow!("{e}"))?
-            .opts
-    };
+    let only_verbose = args.iter().all(|a| a == "-v" || a == "--verbose");
+    if only_verbose {
+        let p = settings::profile().unwrap_or(PresetName::Turkey);
+        let mut cfg = Profile::Preset(p).config();
+        cfg.verbose = !args.is_empty();
+        return Ok((cfg, args, Some(p)));
+    }
+    let opts = TrayCli::try_parse()
+        .map_err(|e| anyhow::anyhow!("{e}"))?
+        .opts;
     let cfg = Config::from_opts(&opts).map_err(anyhow::Error::msg)?;
-    Ok((cfg, args))
+    Ok((cfg, args, None))
+}
+
+/// Açılıştan biraz sonra yeni sürüm var mı diye bakar. Hata olursa sessizce
+/// günlüğe yazıp geçiyor; internet yoksa kullanıcıyı rahatsız etmeyelim.
+fn spawn_update_check(hwnd: HWND) {
+    let hwnd = hwnd as usize;
+    let _ = std::thread::Builder::new()
+        .name("kapikulu-update".into())
+        .spawn(move || {
+            std::thread::sleep(UPDATE_DELAY);
+            match update::check() {
+                Ok(Some(tag)) => {
+                    if let Ok(mut g) = UPDATE_TAG.lock() {
+                        *g = Some(tag);
+                    }
+                    // SAFETY: bkz. App::start().
+                    unsafe { PostMessageW(hwnd as HWND, WM_UPDATE, 0, 0) };
+                }
+                Ok(None) => info!("güncelleme yok"),
+                Err(e) => warn!("güncelleme kontrolü yapılamadı: {e:#}"),
+            }
+        });
 }
 
 /// Aynı anda iki tepsi uygulaması çalışıp paketleri iki kez işlemesin.
@@ -599,7 +875,7 @@ pub fn run() -> Result<()> {
     if raw.is_empty() && !installed && !setup::offer_install()? {
         return Ok(());
     }
-    let (cfg, args) = parse_config()?;
+    let (cfg, args, profile) = parse_config()?;
     if !single_instance() {
         message_box(
             "Kapıkulu zaten çalışıyor.\nSaatin yanındaki simgeye tıklayarak yönetebilirsiniz.",
@@ -622,9 +898,14 @@ pub fn run() -> Result<()> {
         last_error: Arc::new(Mutex::new(None)),
         autostart: autostart::is_enabled(),
         installed,
+        profile,
+        testing: false,
+        update: None,
+        update_balloon: false,
     };
     app.add_icon();
     APP.with(|a| *a.borrow_mut() = Some(app));
+    spawn_update_check(hwnd);
 
     let started = with_app(App::start);
     match started {

@@ -62,6 +62,16 @@ impl Address {
         self.flags & BIT_OUTBOUND != 0
     }
 
+    /// Paketin yönünü değiştirir. Giden bir sorgu için cevabı "gelen" olarak
+    /// enjekte ederken kullanılıyor; arayüz bilgisi aynı kalıyor.
+    pub fn set_outbound(&mut self, outbound: bool) {
+        if outbound {
+            self.flags |= BIT_OUTBOUND;
+        } else {
+            self.flags &= !BIT_OUTBOUND;
+        }
+    }
+
     /// Checksum'ları zaten kendimiz hesapladık. Sürücü ya da ağ kartı "offload"
     /// ile yeniden hesaplamasın, yoksa --wrong-chksum bir işe yaramaz.
     pub fn mark_checksums_valid(&mut self) {

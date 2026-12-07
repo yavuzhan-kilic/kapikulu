@@ -1,5 +1,6 @@
 //! Paket döngüsü: WinDivert'ten al, `Pipeline` ile işle, geri gönder.
 
+mod doh_pool;
 pub mod filter;
 pub mod windivert;
 
@@ -12,6 +13,7 @@ use tracing::{debug, info, warn};
 use crate::blacklist::Blacklist;
 use crate::config::Config;
 use crate::techniques::{Pipeline, Verdict};
+use doh_pool::DohPool;
 use windivert::{Address, Divert, RecvError};
 
 pub use windivert::is_elevated;
@@ -39,6 +41,7 @@ pub struct Engine {
     divert: Arc<Divert>,
     stopping: Arc<AtomicBool>,
     pipeline: Pipeline,
+    doh: Option<DohPool>,
 }
 
 fn load_blacklist(cfg: &Config) -> Result<Option<Blacklist>> {
@@ -80,10 +83,22 @@ impl Engine {
             // cevapları dahil) atıyoruz. Yoksa uygulamalar engel sayfasına gitmeye devam eder.
             flush_dns_cache();
         }
+        let doh_enabled = cfg.doh;
+        let divert = Arc::new(divert);
+        let pipeline = Pipeline::new(cfg, blacklist);
+        let doh = if doh_enabled {
+            let resolver = crate::doh::Resolver::new().context("DoH istemcisi kurulamadı")?;
+            let pool = DohPool::new(Arc::clone(&divert), resolver, pipeline.dns_redirect())
+                .context("DoH işçileri başlatılamadı")?;
+            Some(pool)
+        } else {
+            None
+        };
         Ok(Engine {
-            divert: Arc::new(divert),
+            divert,
             stopping: Arc::new(AtomicBool::new(false)),
-            pipeline: Pipeline::new(cfg, blacklist),
+            pipeline,
+            doh,
         })
     }
 
@@ -128,6 +143,10 @@ impl Engine {
             let pkt = &buf[..n];
             match self.pipeline.process(pkt, addr.outbound()) {
                 Verdict::Pass => self.send(pkt, &addr),
+                Verdict::Resolve => match &self.doh {
+                    Some(d) => d.submit(pkt, &addr),
+                    None => self.send(pkt, &addr),
+                },
                 Verdict::Drop => dropped += 1,
                 Verdict::Replace(pkts) => {
                     changed += 1;
@@ -154,7 +173,7 @@ impl Engine {
 }
 
 /// Windows DNS önbelleğini temizler (`ipconfig /flushdns`, pencere açmadan).
-fn flush_dns_cache() {
+pub fn flush_dns_cache() {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;

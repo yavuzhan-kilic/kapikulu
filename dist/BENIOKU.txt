@@ -40,6 +40,8 @@ KULLANIM
 --------
 Simgeye tıklayınca menü açılır:
   Etkin               : açar/kapatır (yeşil = açık, gri = kapalı)
+  Ayar                : Türkiye (önerilen), Hafif ya da Güçlü
+  Bağlantımı test et  : ayarları tek tek dener, en iyisini seçer
   Windows ile başlat  : bilgisayar açılınca kendiliğinden başlar
   Günlüğü aç          : sorun olursa buradaki yazılar işe yarar
   Kaldır              : Kapıkulu'yu bilgisayardan siler
@@ -47,6 +49,13 @@ Simgeye tıklayınca menü açılır:
 
 Kapattıktan sonra tekrar açmak için masaüstündeki ya da Başlat
 menüsündeki "Kapıkulu" kısayolunu kullan.
+
+Bir site açılmıyorsa önce "Bağlantımı test et"i dene. Test yarım dakika
+kadar sürer, bu sırada internet birkaç kez kesilip gelebilir.
+
+Kapıkulu açılıştan biraz sonra GitHub'a bakıp yeni sürüm var mı diye
+kontrol eder. Varsa bildirim gösterir; tıklarsan indirme sayfası açılır.
+Kendi kendine bir şey indirip kurmaz.
 
 Not: Kapıkulu açıkken benzer başka bir DPI atlatma programı çalıştırma.
 
@@ -71,7 +80,7 @@ KALDIRMA
   - Simgenin menüsünden "Kaldır".
   - Windows Ayarları -> Uygulamalar -> Yüklü uygulamalar -> Kapıkulu
     -> Kaldır.
-Program, kısayollar ve otomatik başlatma ayarı tamamen silinir.
+Program, kısayollar, otomatik başlatma ve seçilen ayar tamamen silinir.
 
 
 GARANTİ YOK

@@ -123,14 +123,23 @@ olabilir; sürükleyip görev çubuğuna bırakabilirsiniz.
 - **Yeşil simge:** Kapıkulu etkin. **Gri simge:** Kapıkulu durduruldu.
 - Simgeye tıklayınca açılan menü:
   - **Etkin:** Kapıkulu'yu açar veya kapatır.
+  - **Ayar:** Türkiye (önerilen), Hafif veya Güçlü profilini seçer (bkz. [Profiller](#profiller)).
+    Seçim `HKLM\SOFTWARE\Kapikulu` altına kaydedilir, sonraki açılışta da kullanılır.
+  - **Bağlantımı test et:** Önce Kapıkulu kapalıyken, sonra her profille birkaç saniye çalışarak google, youtube,
+    github, wikipedia ve discord'a bağlanmayı dener. En çok siteyi açan profili seçip kaydeder. Test yarım dakika
+    kadar sürer; bu sırada bağlantı birkaç kez kısa süre kesilebilir.
+  - **Yeni sürümü indir:** Yeni sürüm çıktıysa görünür, GitHub'daki sürüm sayfasını açar.
   - **Windows ile başlat:** Oturum açınca otomatik başlatır. Görev Zamanlayıcı'ya `Kapikulu` adlı bir görev
     ekler; görev her seferinde yönetici izni sormaz. Kurulmamış kopyada bunun yerine **Bilgisayara kur...** görünür.
   - **Günlüğü aç:** `kapikulu-tray.log` dosyasını açar.
   - **Kaldır...:** Kapıkulu'yu bilgisayardan siler (yalnızca kurulu kopyada).
   - **Çıkış:** Kapıkulu'yu kapatır.
-- Argüman verilmezse `--preset turkey` ayarıyla çalışır. Başka ayar için `kapikulu.exe` ile aynı seçenekleri
-  verebilirsiniz. Bir kısayolun "Hedef" alanına yazabilirsiniz, örneğin: `kapikulu-tray.exe -9 -v`.
+- Argüman verilmezse menüden seçilen profille (ilk açılışta `--preset turkey`) çalışır. Başka ayar için
+  `kapikulu.exe` ile aynı seçenekleri verebilirsiniz. Bir kısayolun "Hedef" alanına yazabilirsiniz, örneğin:
+  `kapikulu-tray.exe -9 -v`. Bu durumda menüdeki **Ayar** ve **Bağlantımı test et** kapalı olur.
   "Windows ile başlat" açılırken o anki seçenekler kaydedilir.
+- Açılıştan 15 saniye sonra `api.github.com`'a bir istek atıp yeni sürüm olup olmadığına bakar. Yeni sürüm varsa
+  bildirim gösterir; kendiliğinden bir şey indirmez veya kurmaz.
 - Başlarken Windows DNS önbelleğini temizler (`ipconfig /flushdns`). Önbellekte kalan ISS'nin sahte DNS cevapları
   yüzünden uygulamalar engel sayfasına gitmez.
 - Aynı anda yalnızca bir tepsi uygulaması çalışır. Tepsi uygulamasını **servisle veya `kapikulu.exe` ile birlikte
@@ -201,6 +210,8 @@ teknik uygulanmaz. DNS yönlendirme ve QUIC engelleme kara listeden bağımsız 
 | `-8` | `-p --http-frag 2 --https-frag 2 --wrong-seq --wrong-chksum --reverse-frag` |
 | `-9` | `-8` ile aynı + `--block-quic` |
 | `--preset turkey` | aşağıya bakın (**varsayılan**) |
+| `--preset hafif` | `turkey` ile aynı, ama sahte paket yok (`--auto-ttl` ve `--set-ttl` kapalı) |
+| `--preset guclu` | `turkey` + `--wrong-seq` |
 
 `--wrong-chksum` kullanan profiller (`-7`, `-8`, `-9`) bazı ağlarda, mesela telefon hotspot'unda, bütün HTTPS
 bağlantılarını bozabilir. Yoldaki NAT checksum'ı yeniden hesaplayınca sahte paket sunucuya varıyor ve sunucu
@@ -218,11 +229,13 @@ bağlantıyı kesiyor.
 | `--auto-ttl` | delta 2, min 3, max 10 | Sahte paketin DPI'a ulaşması, sunucuya ulaşmaması için |
 | `--set-ttl` | 5 | Auto-TTL tahmini yapılamazsa (SYN-ACK görülmediyse) kullanılır |
 | `--block-quic` | açık | Tarayıcı HTTP/3 yerine TCP kullanır, teknikler uygulanabilir |
-| `--dns-addr` / `--dns-port` | `77.88.8.8:1253` | Yandex DNS'in standart dışı portu. ISS'nin 53. porttaki DNS'e müdahalesini atlatır |
-| `--dnsv6-addr` / `--dnsv6-port` | `[2a02:6b8::feed:0ff]:1253` | Aynısının IPv6 karşılığı. Yerel bir IPv6 adresinden (`fe80::`, ör. telefon hotspot'u) giden sorgular yönlendirilemediği için düşürülür; Windows birkaç saniye içinde IPv4 DNS'e geçer |
+| `--doh` | açık | Windows'un DNS sorguları HTTPS üzerinden Cloudflare'e (`1.1.1.1`), o olmazsa Google'a (`8.8.8.8`) sorulur. Cevap, asıl DNS sunucusundan geliyormuş gibi geri verilir. ISS sorguyu ne görebilir ne değiştirebilir. Yerel IPv6 DNS'e (`fe80::`, ör. telefon hotspot'u) giden sorgular da böyle cevaplanır |
+| `--dns-addr` / `--dns-port` | `77.88.8.8:1253` | DoH'a ulaşılamazsa yedek: Yandex DNS'in standart dışı portu. ISS'nin 53. porttaki DNS'e müdahalesini atlatır |
+| `--dnsv6-addr` / `--dnsv6-port` | `[2a02:6b8::feed:0ff]:1253` | Aynısının IPv6 karşılığı |
 
 Bu değerler, Türkiye'de DPI atlatma araçlarıyla yaygın olarak kullanılan ayarlardan esinlenmiştir.
 **Çalışacağı garanti edilmez.** ISS'ler yöntemlerini değiştirir, Yandex de 1253 portunu kapatabilir.
+DoH sunucusuna 30 saniyede bir yeniden denenir; arada sorgular yedek DNS'e gider.
 DNS sunucusunu başka bir sunucuyla değiştirmek için `--preset turkey --dns-addr <IP> --dns-port <port>` kullanın.
 
 ## Tüm seçenekler
@@ -246,8 +259,10 @@ DNS sunucusunu başka bir sunucuyla değiştirmek için `--preset turkey --dns-a
 | `--wrong-chksum` | Bozuk TCP checksum'lı sahte paket gönder |
 | `--wrong-seq` | Yanlış sequence numaralı sahte paket gönder |
 | `-q`, `--block-quic` | Giden UDP 443 (QUIC) trafiğini engelle |
-| `--dns-addr IP`, `--dns-port P` | IPv4 DNS yönlendirme |
+| `--doh` | DNS sorgularını HTTPS üzerinden (DoH) sor |
+| `--dns-addr IP`, `--dns-port P` | IPv4 DNS yönlendirme (`--doh` ile birlikte verilirse DoH'un yedeği) |
 | `--dnsv6-addr IP`, `--dnsv6-port P` | IPv6 DNS yönlendirme |
+| `--preset turkey\|hafif\|guclu` | Hazır ayar (bkz. [Profiller](#profiller)) |
 | `--blacklist DOSYA` | Yalnızca listedeki alan adlarına uygula |
 | `-v`, `--verbose` | Hangi pakete hangi tekniğin uygulandığını yazdır |
 | `--print-filter` | WinDivert filtresini yazdır ve çık |
@@ -278,6 +293,10 @@ Not: Yardım metni Türkçedir, ancak clap'in bazı ayrıştırma hata mesajlar�
 - **DNS yönlendirme:** Giden UDP/53 sorgularının hedefi verdiğiniz sunucuya/porta çevrilir. Gelen yanıtın kaynağı
   özgün adrese geri yazılır. Eşleme (istemci adresi, port, DNS işlem kimliği) anahtarıyla, 30 saniye zaman
   aşımlı, thread-safe bir tabloda tutulur. Loopback adresleri (127.0.0.1, ::1) desteklenmez.
+- **DoH:** Giden UDP/53 sorgusu düşürülür ve 4 işçi thread'inden birine verilir. İşçi sorguyu Windows'un WinHTTP'si
+  ile `https://1.1.1.1/dns-query` adresine (RFC 8484) gönderir; sertifikayı Windows doğrular. Gelen cevap, asıl DNS
+  sunucusundan gelmiş gibi bir UDP paketine sarılıp uygulamaya geri enjekte edilir. Sunucuya IP adresiyle
+  bağlanıldığı için DoH'un kendisi için DNS sorgusu gerekmez. Paket döngüsü cevabı hiç beklemez.
 - **WinDivert filtresi** yalnızca etkin özelliklerin ihtiyaç duyduğu trafiği yakalar. Örneğin TLS için yalnızca
   ilk baytı `0x16` (TLS handshake) olan segmentler kullanıcı alanına gelir. Bilmek için: `--print-filter`.
 - Bozuk veya tanınmayan her paket olduğu gibi geçirilir. Ayrıştırıcılar her uzunluk/sınır kontrolünü yapar.

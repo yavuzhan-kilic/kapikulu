@@ -138,6 +138,43 @@ impl DnsRedirect {
         Some(out)
     }
 
+    /// Yakalanmış bir sorgu paketine, sorulduğu sunucudan geliyormuş gibi
+    /// görünen bir cevap paketi üretir (DoH cevabını uygulamaya geri vermek için).
+    /// Adresler ve portlar yer değiştiriyor, yük `answer` oluyor.
+    pub fn build_reply(query: &Packet, answer: &[u8]) -> Option<Vec<u8>> {
+        let u = query.udp()?;
+        if answer.len() < DNS_HEADER_LEN {
+            return None;
+        }
+        let udp_len = u16::try_from(8 + answer.len()).ok()?;
+        let mut out = match (query.ip.dst, query.ip.src) {
+            (IpAddr::V4(src), IpAddr::V4(dst)) => {
+                let total = u16::try_from(20 + usize::from(udp_len)).ok()?;
+                let mut h = vec![0x45, 0];
+                h.extend_from_slice(&total.to_be_bytes());
+                h.extend_from_slice(&[answer[0], answer[1], 0x40, 0, 64, 17, 0, 0]);
+                h.extend_from_slice(&src.octets());
+                h.extend_from_slice(&dst.octets());
+                h
+            }
+            (IpAddr::V6(src), IpAddr::V6(dst)) => {
+                let mut h = vec![0x60, 0, 0, 0];
+                h.extend_from_slice(&udp_len.to_be_bytes());
+                h.extend_from_slice(&[17, 64]);
+                h.extend_from_slice(&src.octets());
+                h.extend_from_slice(&dst.octets());
+                h
+            }
+            _ => return None,
+        };
+        out.extend_from_slice(&u.dst_port.to_be_bytes());
+        out.extend_from_slice(&u.src_port.to_be_bytes());
+        out.extend_from_slice(&udp_len.to_be_bytes());
+        out.extend_from_slice(&[0, 0]);
+        out.extend_from_slice(answer);
+        checksum::recompute(&mut out).then_some(out)
+    }
+
     pub fn tracked(&self) -> usize {
         self.track.len()
     }
@@ -154,6 +191,41 @@ mod tests {
             Some(DnsAction::Redirect(p)) => p,
             other => panic!("yönlendirme bekleniyordu: {other:?}"),
         }
+    }
+
+    #[test]
+    fn reply_mirrors_query() {
+        let mut ans = query(0x1234);
+        ans[2] |= 0x80;
+        // IPv4
+        let q = testutil::ipv4_udp(
+            [172, 20, 10, 2],
+            [172, 20, 10, 1],
+            51000,
+            53,
+            &query(0x1234),
+        );
+        let qp = Packet::parse(&q).unwrap();
+        let r = DnsRedirect::build_reply(&qp, &ans).unwrap();
+        let rp = Packet::parse(&r).unwrap();
+        assert_eq!(rp.ip.src, qp.ip.dst);
+        assert_eq!(rp.ip.dst, qp.ip.src);
+        let u = rp.udp().unwrap();
+        assert_eq!((u.src_port, u.dst_port), (53, 51000));
+        assert_eq!(rp.payload(&r), &ans[..]);
+        assert!(checksum::verify(&r));
+        // IPv6 (yerel adresli sunucu dahil; cevap enjekte edildiği için sorun yok)
+        let mut q6 = testutil::ipv6_udp(2, 1, 4000, 53, &query(0x1234));
+        q6[24..26].copy_from_slice(&[0xfe, 0x80]);
+        checksum::recompute(&mut q6);
+        let qp6 = Packet::parse(&q6).unwrap();
+        let r6 = DnsRedirect::build_reply(&qp6, &ans).unwrap();
+        let rp6 = Packet::parse(&r6).unwrap();
+        assert_eq!(rp6.ip.src, qp6.ip.dst);
+        assert_eq!(rp6.ip.dst, qp6.ip.src);
+        assert_eq!(rp6.udp().unwrap().dst_port, 4000);
+        assert_eq!(rp6.payload(&r6), &ans[..]);
+        assert!(checksum::verify(&r6));
     }
 
     #[test]

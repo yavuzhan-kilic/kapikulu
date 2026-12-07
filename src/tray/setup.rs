@@ -260,6 +260,7 @@ pub fn uninstall_flow(yes: bool, quiet: bool) -> Result<()> {
     crate::service::remove_if_installed();
     install::remove_shortcuts();
     install::unregister();
+    crate::settings::remove_all();
 
     let Some(dir) = install::install_dir() else {
         return Ok(());

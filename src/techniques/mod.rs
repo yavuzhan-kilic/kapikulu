@@ -10,6 +10,7 @@ pub mod host_mangle;
 pub mod passive;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 
 use tracing::{debug, trace};
 
@@ -31,6 +32,13 @@ pub enum Verdict {
     Drop,
     /// Paketin yerine bunları gönder (sırayla, checksum'ları hazır).
     Replace(Vec<Vec<u8>>),
+    /// DNS sorgusu: düşür ve DoH ile sor, cevabı sonra enjekte et.
+    Resolve,
+}
+
+/// UDP yükü bir DNS sorgusu mu (başlık tam, QR biti kapalı)?
+fn is_dns_query(p: &[u8]) -> bool {
+    p.len() >= 12 && p[2] & 0x80 == 0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +51,7 @@ pub struct Pipeline {
     cfg: Config,
     mangle: MangleOpts,
     blacklist: Option<Blacklist>,
-    dns: Option<DnsRedirect>,
+    dns: Option<Arc<DnsRedirect>>,
     ttl: ConnTrack<TtlKey, u8>,
     fake_http: Vec<u8>,
     fake_tls: Vec<u8>,
@@ -52,7 +60,7 @@ pub struct Pipeline {
 impl Pipeline {
     pub fn new(cfg: Config, blacklist: Option<Blacklist>) -> Self {
         let dns = (cfg.dns_v4.is_some() || cfg.dns_v6.is_some())
-            .then(|| DnsRedirect::new(cfg.dns_v4, cfg.dns_v6));
+            .then(|| Arc::new(DnsRedirect::new(cfg.dns_v4, cfg.dns_v6)));
         let mangle = MangleOpts {
             replace: cfg.host_replace,
             mixcase: cfg.host_mixcase,
@@ -72,6 +80,11 @@ impl Pipeline {
 
     pub fn config(&self) -> &Config {
         &self.cfg
+    }
+
+    /// DoH'a ulaşılamadığında yedek olarak kullanılan DNS yönlendirmesi.
+    pub fn dns_redirect(&self) -> Option<Arc<DnsRedirect>> {
+        self.dns.clone()
     }
 
     /// Paketi işler. Ayrıştırıcılarda beklenmedik bir panic olsa bile paket
@@ -94,6 +107,10 @@ impl Pipeline {
             (Transport::Tcp(t), true) => self.outbound_tcp(buf, &pkt, t),
             (Transport::Tcp(t), false) => self.inbound_tcp(buf, &pkt, t),
             (Transport::Udp(u), true) => {
+                if self.cfg.doh && u.dst_port == 53 && is_dns_query(pkt.payload(buf)) {
+                    trace!("dns: {} -> DoH", pkt.ip.dst);
+                    return Verdict::Resolve;
+                }
                 if let Some(d) = &self.dns
                     && let Some(action) = d.outbound(buf, &pkt)
                 {

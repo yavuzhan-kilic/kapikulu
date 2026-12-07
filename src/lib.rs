@@ -8,12 +8,15 @@ pub mod capture;
 pub mod config;
 pub mod conntrack;
 pub mod dns;
+pub mod doh;
 pub mod icon_art;
 pub mod install;
 pub mod logging;
 pub mod parse;
 pub mod service;
+pub mod settings;
 pub mod systool;
 pub mod techniques;
 #[cfg(feature = "tray")]
 pub mod tray;
+pub mod winhttp;

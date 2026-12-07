@@ -98,6 +98,39 @@ pub enum PresetName {
     /// Türkiye için makul bir kombinasyon (README'ye bakın)
     #[value(alias = "turkiye", alias = "tr")]
     Turkey,
+    /// turkey'in sahte paket göndermeyen hali; en az müdahale
+    #[value(name = "hafif", alias = "light")]
+    Light,
+    /// turkey + yanlış sequence numaralı ikinci sahte paket
+    #[value(name = "guclu", alias = "strong")]
+    Strong,
+}
+
+impl PresetName {
+    /// Menüde ve otomatik testte bu sırayla gösteriliyor. Eşit sonuçta öndeki seçiliyor.
+    pub const ALL: [PresetName; 3] = [PresetName::Turkey, PresetName::Light, PresetName::Strong];
+
+    /// Kayıt defterinde ve komut satırında kullanılan ad.
+    pub fn key(self) -> &'static str {
+        match self {
+            PresetName::Turkey => "turkey",
+            PresetName::Light => "hafif",
+            PresetName::Strong => "guclu",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Option<PresetName> {
+        Self::ALL.into_iter().find(|p| p.key() == s)
+    }
+
+    /// Menüde görünen ad.
+    pub fn label(self) -> &'static str {
+        match self {
+            PresetName::Turkey => "Türkiye (önerilen)",
+            PresetName::Light => "Hafif (sahte paket yok)",
+            PresetName::Strong => "Güçlü",
+        }
+    }
 }
 
 #[derive(Args, Debug, Clone, Default)]
@@ -172,7 +205,7 @@ pub struct RunOpts {
         value_name = "AD",
         group = "profile",
         help_heading = "Profiller",
-        help = "Hazır profil (turkey)"
+        help = "Hazır profil (turkey, hafif, guclu)"
     )]
     pub preset: Option<PresetName>,
 
@@ -294,6 +327,13 @@ pub struct RunOpts {
     // ---- DNS ----
     #[arg(
         long,
+        help_heading = "DNS yönlendirme",
+        help = "DNS sorgularını şifreli sor (DNS over HTTPS: 1.1.1.1, olmazsa 8.8.8.8). \
+                İkisine de ulaşılamazsa --dns-addr/--dnsv6-addr ile verilen sunucuya yönlendirir"
+    )]
+    pub doh: bool,
+    #[arg(
+        long,
         value_name = "IPv4",
         help_heading = "DNS yönlendirme",
         help = "Giden IPv4 DNS (UDP 53) isteklerini bu sunucuya yönlendir"
@@ -368,6 +408,8 @@ pub struct Config {
     pub wrong_chksum: bool,
     pub wrong_seq: bool,
     pub block_quic: bool,
+    /// DNS'i HTTPS üzerinden sor. `dns_v4`/`dns_v6` varsa ulaşılamadığında onlara düşülür.
+    pub doh: bool,
     pub dns_v4: Option<SocketAddrV4>,
     pub dns_v6: Option<SocketAddrV6>,
     pub blacklist: Vec<PathBuf>,
@@ -394,6 +436,7 @@ impl Default for Config {
             wrong_chksum: false,
             wrong_seq: false,
             block_quic: false,
+            doh: false,
             dns_v4: None,
             dns_v6: None,
             blacklist: Vec::new(),
@@ -405,7 +448,12 @@ impl Default for Config {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Profile {
     Legacy(u8),
-    Turkey,
+    Preset(PresetName),
+}
+
+impl Profile {
+    /// Varsayılan profil (hiçbir teknik bayrağı verilmediğinde).
+    pub const DEFAULT: Profile = Profile::Preset(PresetName::Turkey);
 }
 
 impl Profile {
@@ -445,7 +493,7 @@ impl Profile {
                     }
                 }
             }
-            Profile::Turkey => {
+            Profile::Preset(p) => {
                 c.passive = true;
                 c.http_frag = Some(2);
                 c.https_frag = Some(2);
@@ -453,13 +501,26 @@ impl Profile {
                 c.reverse_frag = true;
                 c.host_replace = true;
                 c.host_remove_space = true;
-                c.auto_ttl = true;
-                c.set_ttl = Some(5);
-                // --wrong-chksum bilerek yok. Bazı ağlarda (mesela telefon
+                // --wrong-chksum hiçbirinde yok. Bazı ağlarda (mesela telefon
                 // hotspot'u) yoldaki NAT checksum'ı yeniden hesaplıyor; bozuk
                 // checksum'lı sahte paket düzelip sunucuya varıyor ve sunucu
                 // bağlantıyı kesiyor. TTL'i düşük sahte paketler yetiyor.
+                match p {
+                    PresetName::Turkey => {
+                        c.auto_ttl = true;
+                        c.set_ttl = Some(5);
+                    }
+                    PresetName::Light => {}
+                    PresetName::Strong => {
+                        c.auto_ttl = true;
+                        c.set_ttl = Some(5);
+                        c.wrong_seq = true;
+                    }
+                }
                 c.block_quic = true;
+                // DNS önce şifreli (DoH) soruluyor; DoH sunucularına
+                // ulaşılamazsa Yandex'in standart dışı portuna düşülüyor.
+                c.doh = true;
                 c.dns_v4 = Some(SocketAddrV4::new(Ipv4Addr::new(77, 88, 8, 8), 1253));
                 c.dns_v6 = Some(SocketAddrV6::new(
                     Ipv6Addr::new(0x2a02, 0x06b8, 0, 0, 0, 0, 0xfeed, 0x0ff),
@@ -481,7 +542,7 @@ impl RunOpts {
         if let Some(i) = nums.iter().position(|&b| b) {
             return Some(Profile::Legacy(i as u8 + 1));
         }
-        self.preset.map(|PresetName::Turkey| Profile::Turkey)
+        self.preset.map(Profile::Preset)
     }
 
     fn any_technique(&self) -> bool {
@@ -499,6 +560,7 @@ impl RunOpts {
             || self.wrong_chksum
             || self.wrong_seq
             || self.block_quic
+            || self.doh
             || self.dns_addr.is_some()
             || self.dnsv6_addr.is_some()
     }
@@ -510,7 +572,7 @@ impl Config {
     pub fn from_opts(o: &RunOpts) -> Result<Config, String> {
         let mut c = match o.profile() {
             Some(p) => p.config(),
-            None if !o.any_technique() => Profile::Turkey.config(),
+            None if !o.any_technique() => Profile::DEFAULT.config(),
             None => Config::default(),
         };
         c.passive |= o.passive;
@@ -530,6 +592,7 @@ impl Config {
         c.wrong_chksum |= o.wrong_chksum;
         c.wrong_seq |= o.wrong_seq;
         c.block_quic |= o.block_quic;
+        c.doh |= o.doh;
         if let Some(a) = o.dns_addr {
             c.dns_v4 = Some(SocketAddrV4::new(a, o.dns_port.unwrap_or(53)));
         }
@@ -601,6 +664,7 @@ impl Config {
             (self.wrong_chksum, "wrong-chksum"),
             (self.wrong_seq, "wrong-seq"),
             (self.block_quic, "block-quic"),
+            (self.doh, "doh"),
         ] {
             if on {
                 v.push(name.into());
@@ -650,7 +714,7 @@ mod tests {
     fn default_is_turkey() {
         let cli = parse(&[]).unwrap();
         let c = Config::from_opts(&cli.opts).unwrap();
-        assert_eq!(c, Profile::Turkey.config());
+        assert_eq!(c, Profile::DEFAULT.config());
         // Sadece -v ya da kara liste vermek varsayılan profili değiştirmemeli
         let cli = parse(&["-v", "--blacklist", "x.txt"]).unwrap();
         let c = Config::from_opts(&cli.opts).unwrap();
@@ -716,7 +780,7 @@ mod tests {
         match cli.command {
             Some(Command::Service {
                 action: ServiceAction::Install { opts },
-            }) => assert_eq!(opts.profile(), Some(Profile::Turkey)),
+            }) => assert_eq!(opts.profile(), Some(Profile::DEFAULT)),
             other => panic!("{other:?}"),
         }
         assert!(parse(&["service", "uninstall"]).is_ok());

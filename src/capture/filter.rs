@@ -37,8 +37,15 @@ pub fn build(cfg: &Config, payload_match: bool) -> Option<String> {
                 .into(),
         );
     }
-    if let Some(a) = cfg.dns_v4 {
+    // DoH açıksa bütün DNS sorguları yakalanıyor; yedek sunucu verilmişse onun
+    // cevapları da (DoH'a ulaşılamadığında sorgular oraya yönlendiriliyor).
+    if cfg.doh || cfg.dns_v4.is_some() {
         parts.push("(outbound and ip and udp.DstPort == 53)".into());
+    }
+    if cfg.doh || cfg.dns_v6.is_some() {
+        parts.push("(outbound and ipv6 and udp.DstPort == 53)".into());
+    }
+    if let Some(a) = cfg.dns_v4 {
         parts.push(format!(
             "(inbound and ip and ip.SrcAddr == {} and udp.SrcPort == {})",
             a.ip(),
@@ -46,7 +53,6 @@ pub fn build(cfg: &Config, payload_match: bool) -> Option<String> {
         ));
     }
     if let Some(a) = cfg.dns_v6 {
-        parts.push("(outbound and ipv6 and udp.DstPort == 53)".into());
         parts.push(format!(
             "(inbound and ipv6 and ipv6.SrcAddr == {} and udp.SrcPort == {})",
             a.ip(),
@@ -108,7 +114,7 @@ mod tests {
 
     #[test]
     fn turkey_profile_filter() {
-        let f = build(&Profile::Turkey.config(), true).unwrap();
+        let f = build(&Profile::DEFAULT.config(), true).unwrap();
         assert!(balanced(&f), "{f}");
         for needle in [
             "tcp.DstPort == 80",
@@ -130,6 +136,25 @@ mod tests {
             let f = build(&Profile::Legacy(n).config(), true).unwrap();
             assert!(balanced(&f), "-{n}: {f}");
         }
+        for p in crate::config::PresetName::ALL {
+            let f = build(&Profile::Preset(p).config(), true).unwrap();
+            assert!(balanced(&f), "{p:?}: {f}");
+        }
+    }
+
+    #[test]
+    fn doh_alone_captures_dns() {
+        let c = Config {
+            doh: true,
+            ..Config::default()
+        };
+        let f = build(&c, true).unwrap();
+        assert!(f.contains("outbound and ip and udp.DstPort == 53"), "{f}");
+        assert!(f.contains("outbound and ipv6 and udp.DstPort == 53"), "{f}");
+        assert!(!f.contains("inbound"), "{f}");
+        // Yedek sunucu varsa yakalama tekrarlanmıyor
+        let f = build(&Profile::DEFAULT.config(), true).unwrap();
+        assert_eq!(f.matches("ip and udp.DstPort == 53").count(), 1, "{f}");
     }
 
     /// Filtrelerin söz dizimini gerçek WinDivert.dll ile kontrol eder. Yönetici
@@ -142,7 +167,9 @@ mod tests {
         let mut cfgs: Vec<(String, Config)> = (1..=9)
             .map(|n| (format!("-{n}"), Profile::Legacy(n).config()))
             .collect();
-        cfgs.push(("turkey".into(), Profile::Turkey.config()));
+        for p in crate::config::PresetName::ALL {
+            cfgs.push((p.key().into(), Profile::Preset(p).config()));
+        }
         for (name, c) in &cfgs {
             for pm in [true, false] {
                 let f = build(c, pm).unwrap();
