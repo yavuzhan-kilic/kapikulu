@@ -8,20 +8,31 @@ trafiğin başka bir ülkeye gitmez. Sadece Windows 10/11 (64 bit) içindir.
 
 KURULUM
 -------
-1. Zip'in içindeki her şeyi bir klasöre çıkar (ör. Belgeler\Kapikulu).
+1. Zip'in içindeki her şeyi bir klasöre çıkar (ör. İndirilenler).
    Zip'in içinden çift tıklayarak çalıştırma, önce dışarı çıkar.
-   Dört dosya aynı klasörde durmalı:
-     kapikulu-tray.exe, kapikulu.exe, WinDivert.dll, WinDivert64.sys
 
 2. kapikulu-tray.exe dosyasına çift tıkla.
    - "Windows kişisel bilgisayarınızı korudu" mavi ekranı çıkarsa:
      "Ek bilgi" -> "Yine de çalıştır".
    - Yönetici izni sorulursa "Evet" de.
 
-3. Saatin yanında YEŞİL bir kapı simgesi çıkar. Bu, programın çalıştığı
+3. "Kapıkulu bu bilgisayara kurulsun mu?" sorusuna "Evet" de.
+   Sonra "bilgisayar açılınca kendiliğinden başlasın mı?" diye sorar,
+   istediğini seç.
+   Program C:\Program Files\Kapikulu klasörüne kurulur; Başlat menüsüne
+   ve masaüstüne "Kapıkulu" kısayolu eklenir. Zip'i ve çıkardığın
+   klasörü artık silebilirsin.
+
+4. Saatin yanında YEŞİL bir kapı simgesi çıkar. Bu, programın çalıştığı
    anlamına gelir. Görmüyorsan saatin yanındaki ^ okuna tıkla.
 
-4. Engellenen uygulama zaten açıksa kapatıp yeniden aç.
+5. Engellenen uygulama zaten açıksa kapatıp yeniden aç.
+
+Kurmak istemezsen 3. adımda "Hayır" de, program bu seferlik kurulmadan
+çalışır (bu durumda "Windows ile başlat" kullanılamaz).
+
+Yeni bir sürüm çıkınca: yeni zip'teki kapikulu-tray.exe'ye çift tıkla,
+"güncellensin mi?" sorusuna "Evet" de.
 
 
 KULLANIM
@@ -30,7 +41,11 @@ Simgeye tıklayınca menü açılır:
   Etkin               : açar/kapatır (yeşil = açık, gri = kapalı)
   Windows ile başlat  : bilgisayar açılınca kendiliğinden başlar
   Günlüğü aç          : sorun olursa buradaki yazılar işe yarar
+  Kaldır              : Kapıkulu'yu bilgisayardan siler
   Çıkış               : programı kapatır
+
+Kapattıktan sonra tekrar açmak için masaüstündeki ya da Başlat
+menüsündeki "Kapıkulu" kısayolunu kullan.
 
 Not: Kapıkulu açıkken benzer başka bir DPI atlatma programı çalıştırma.
 
@@ -46,13 +61,16 @@ Dosyalar silinirse program "WinDivert bulunamadı" der. İzin vermek senin
 kararın:
   Windows Güvenlik -> Virüs ve tehdit koruması -> Koruma geçmişi
   -> ilgili kayıt -> Eylemler -> "Cihazda izin ver"
-Sonra zip'ten dosyaları tekrar çıkar.
+Sonra zip'teki kapikulu-tray.exe ile tekrar kur.
 
 
 KALDIRMA
 --------
-1. Menüden "Windows ile başlat" işaretini kaldır, sonra "Çıkış".
-2. Klasörü sil.
+İki yoldan biri:
+  - Simgenin menüsünden "Kaldır".
+  - Windows Ayarları -> Uygulamalar -> Yüklü uygulamalar -> Kapıkulu
+    -> Kaldır.
+Program, kısayollar ve otomatik başlatma ayarı tamamen silinir.
 
 
 GARANTİ YOK

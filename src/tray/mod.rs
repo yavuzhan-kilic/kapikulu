@@ -11,6 +11,7 @@
 
 pub mod autostart;
 pub mod icon;
+pub mod setup;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -28,16 +29,17 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_ERROR, NIIF_INFO, NIM_ADD, NIM_DELETE,
-    NIM_MODIFY, NOTIFYICONDATAW, ShellExecuteW, Shell_NotifyIconW,
+    NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW, ShellExecuteW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, HICON, MB_ICONERROR,
-    MB_ICONINFORMATION, MB_OK, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW,
-    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SW_SHOWNORMAL,
-    SetForegroundWindow, SetMenuDefaultItem, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    TrackPopupMenu, TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_ENDSESSION,
-    WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
+    DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, HICON, IDCANCEL, IDYES,
+    MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_SETFOREGROUND, MB_YESNO,
+    MB_YESNOCANCEL, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, PostMessageW,
+    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SW_SHOWNORMAL, SetForegroundWindow,
+    SetMenuDefaultItem, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
+    TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_ENDSESSION, WM_LBUTTONUP, WM_NULL,
+    WM_RBUTTONUP, WNDCLASSW,
 };
 
 use crate::capture::{self, Engine, ShutdownHandle};
@@ -53,6 +55,13 @@ const ID_TOGGLE: usize = 1;
 const ID_AUTOSTART: usize = 2;
 const ID_LOG: usize = 3;
 const ID_EXIT: usize = 4;
+const ID_INSTALL: usize = 5;
+const ID_UNINSTALL: usize = 6;
+
+/// Gizli pencerenin sınıf adı (kurulum, çalışan kopyayı bununla bulup kapatıyor).
+pub(crate) const CLASS_NAME: &str = "KapikuluTrayWindow";
+/// Aynı anda tek kopya çalışsın diye kullanılan mutex.
+pub(crate) const MUTEX_NAME: &str = "Local\\KapikuluTray";
 
 /// Explorer yeniden başlarsa simgeyi tekrar eklemek için.
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
@@ -69,7 +78,7 @@ struct TrayCli {
     opts: RunOpts,
 }
 
-fn wide(s: &str) -> Vec<u16> {
+pub(crate) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
@@ -87,10 +96,43 @@ fn copy_wstr(dst: &mut [u16], s: &str) {
 }
 
 pub fn message_box(text: &str, error: bool) {
-    let flags = MB_OK | if error { MB_ICONERROR } else { MB_ICONINFORMATION };
+    let flags = MB_OK
+        | MB_SETFOREGROUND
+        | if error {
+            MB_ICONERROR
+        } else {
+            MB_ICONINFORMATION
+        };
     let (t, c) = (wide(text), wide(APP_NAME));
     // SAFETY: dizeler null ile bitiyor, sahip pencere yok.
     unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), flags) };
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Answer {
+    Yes,
+    No,
+    Cancel,
+}
+
+/// Evet/Hayır (`cancel` ise Evet/Hayır/İptal) sorusu sorar.
+pub(crate) fn ask(text: &str, cancel: bool) -> Answer {
+    let buttons = if cancel { MB_YESNOCANCEL } else { MB_YESNO };
+    let (t, c) = (wide(text), wide(APP_NAME));
+    // SAFETY: dizeler null ile bitiyor, sahip pencere yok.
+    let r = unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            t.as_ptr(),
+            c.as_ptr(),
+            buttons | MB_ICONQUESTION | MB_SETFOREGROUND,
+        )
+    };
+    match r {
+        IDYES => Answer::Yes,
+        IDCANCEL => Answer::Cancel,
+        _ => Answer::No,
+    }
 }
 
 fn exe_path() -> Result<PathBuf> {
@@ -114,6 +156,9 @@ struct App {
     generation: usize,
     last_error: Arc<Mutex<Option<String>>>,
     autostart: bool,
+    /// Program Files'taki kurulu kopya mı? Değilse otomatik başlatma
+    /// yerine "Bilgisayara kur" gösteriliyor.
+    installed: bool,
 }
 
 thread_local! {
@@ -266,7 +311,7 @@ impl App {
 }
 
 /// Modal menüyü gösterir. Uygulama durumunu ödünç almadan çağırmak lazım.
-fn show_menu(hwnd: HWND, running: bool, autostart: bool) -> usize {
+fn show_menu(hwnd: HWND, running: bool, autostart: bool, installed: bool) -> usize {
     // SAFETY: menü bu fonksiyonda oluşturulup burada siliniyor, dizeler çağrı
     // bitene kadar yaşıyor.
     unsafe {
@@ -281,9 +326,22 @@ fn show_menu(hwnd: HWND, running: bool, autostart: bool) -> usize {
         let check = |b: bool| if b { MF_CHECKED } else { 0 };
         item(MF_STRING | check(running), ID_TOGGLE, "Etkin");
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-        item(MF_STRING | check(autostart), ID_AUTOSTART, "Windows ile başlat");
+        if installed {
+            item(
+                MF_STRING | check(autostart),
+                ID_AUTOSTART,
+                "Windows ile başlat",
+            );
+        } else {
+            // Otomatik başlatma sadece kurulu kopyada: kurulmamış exe kullanıcının
+            // yazabildiği bir klasörde duruyor (bkz. install.rs).
+            item(MF_STRING, ID_INSTALL, "Bilgisayara kur...");
+        }
         item(MF_STRING, ID_LOG, "Günlüğü aç");
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        if installed {
+            item(MF_STRING, ID_UNINSTALL, "Kaldır...");
+        }
         item(MF_STRING, ID_EXIT, "Çıkış");
         SetMenuDefaultItem(menu, ID_TOGGLE as u32, 0);
 
@@ -363,6 +421,29 @@ fn handle_command(hwnd: HWND, cmd: usize) {
                 }
             }
         }
+        ID_INSTALL | ID_UNINSTALL => {
+            if cmd == ID_UNINSTALL
+                && ask("Kapıkulu bilgisayardan kaldırılsın mı?", false) != Answer::Yes
+            {
+                return;
+            }
+            // İşi yeni bir kopyaya bırakıp kapanıyoruz; o kopya bizim kapanmamızı
+            // bekleyip dosyaları kopyalıyor ya da siliyor.
+            let args: &[&str] = if cmd == ID_INSTALL {
+                &["--install"]
+            } else {
+                &["--uninstall", "--yes"]
+            };
+            match exe_path().and_then(|exe| {
+                std::process::Command::new(exe)
+                    .args(args)
+                    .spawn()
+                    .context("başlatılamadı")
+            }) {
+                Ok(_) => handle_command(hwnd, ID_EXIT),
+                Err(e) => message_box(&format!("İşlem başlatılamadı:\n\n{e:#}"), true),
+            }
+        }
         ID_EXIT => {
             with_app(|a| {
                 a.stop();
@@ -380,9 +461,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_TRAY => {
             let ev = (lp as u32) & 0xFFFF;
             if matches!(ev, WM_LBUTTONUP | WM_RBUTTONUP | WM_CONTEXTMENU)
-                && let Some((running, auto)) = with_app(|a| (a.running(), a.autostart))
+                && let Some((running, auto, inst)) =
+                    with_app(|a| (a.running(), a.autostart, a.installed))
             {
-                let cmd = show_menu(hwnd, running, auto);
+                let cmd = show_menu(hwnd, running, auto, inst);
                 handle_command(hwnd, cmd);
             }
             0
@@ -419,7 +501,9 @@ fn parse_config() -> Result<(Config, Vec<String>)> {
             ..RunOpts::default()
         }
     } else {
-        TrayCli::try_parse().map_err(|e| anyhow::anyhow!("{e}"))?.opts
+        TrayCli::try_parse()
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .opts
     };
     let cfg = Config::from_opts(&opts).map_err(anyhow::Error::msg)?;
     Ok((cfg, args))
@@ -427,7 +511,7 @@ fn parse_config() -> Result<(Config, Vec<String>)> {
 
 /// Aynı anda iki tepsi uygulaması çalışıp paketleri iki kez işlemesin.
 fn single_instance() -> bool {
-    let name = wide("Local\\KapikuluTray");
+    let name = wide(MUTEX_NAME);
     // SAFETY: tutamacı program kapanana kadar bilerek açık bırakıyoruz.
     unsafe {
         let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
@@ -436,7 +520,7 @@ fn single_instance() -> bool {
 }
 
 fn create_window() -> Result<HWND> {
-    let class = wide("KapikuluTrayWindow");
+    let class = wide(CLASS_NAME);
     let title = wide(APP_NAME);
     // SAFETY: sınıf ve pencere sadece bu thread'de kullanılıyor, dizeler
     // çağrılar bitene kadar yaşıyor.
@@ -480,16 +564,31 @@ fn create_window() -> Result<HWND> {
 
 /// Tepsi uygulamasının giriş noktası.
 pub fn run() -> Result<()> {
-    let (cfg, args) = parse_config()?;
     let exe = exe_path()?;
     let log_path = exe.with_file_name("kapikulu-tray.log");
-    if let Err(e) = logging::init_file(&log_path, cfg.verbose) {
-        // Günlük açılmasa da çalışmaya devam edebiliriz.
-        eprintln!("günlük dosyası açılamadı: {e}");
-    }
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let verbose = raw.iter().any(|a| a == "-v" || a == "--verbose");
+    // Günlük açılmasa da çalışmaya devam edebiliriz.
+    let _ = logging::init_file(&log_path, verbose);
     if !capture::is_elevated() {
         bail!("Yönetici yetkisi gerekli. Exe'ye sağ tıklayıp 'Yönetici olarak çalıştır' deyin.");
     }
+
+    // Kurma / kaldırma komutları (Ayarlar → Uygulamalar → Kaldır da buraya gelir).
+    match raw.first().map(String::as_str) {
+        Some("--install") => return setup::install_flow(true),
+        Some("--uninstall") => {
+            let has = |f: &str| raw.iter().any(|a| a == f);
+            return setup::uninstall_flow(has("--yes"), has("--quiet"));
+        }
+        _ => {}
+    }
+    let installed = crate::install::running_installed();
+    // Zip'ten argümansız açıldıysa önce kurulum öner.
+    if raw.is_empty() && !installed && !setup::offer_install()? {
+        return Ok(());
+    }
+    let (cfg, args) = parse_config()?;
     if !single_instance() {
         message_box(
             "Kapıkulu zaten çalışıyor.\nSaatin yanındaki simgeye tıklayarak yönetebilirsiniz.",
@@ -511,6 +610,7 @@ pub fn run() -> Result<()> {
         generation: 0,
         last_error: Arc::new(Mutex::new(None)),
         autostart: autostart::is_enabled(),
+        installed,
     };
     app.add_icon();
     APP.with(|a| *a.borrow_mut() = Some(app));

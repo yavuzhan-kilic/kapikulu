@@ -188,7 +188,11 @@ mod tests {
 
     #[test]
     fn args_quoted() {
-        let a = ["--blacklist".to_string(), r"C:\Benim Listem\a.txt".into(), "-v".into()];
+        let a = [
+            "--blacklist".to_string(),
+            r"C:\Benim Listem\a.txt".into(),
+            "-v".into(),
+        ];
         assert_eq!(join_args(&a), r#"--blacklist "C:\Benim Listem\a.txt" -v"#);
     }
 }

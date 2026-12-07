@@ -94,6 +94,17 @@ fn install(opts: &RunOpts) -> Result<()> {
     launch.extend(install_args(&raw)?);
 
     let exe = std::env::current_exe().context("exe yolu alınamadı")?;
+    // Servis SYSTEM yetkisiyle çalışıyor. Exe herkesin yazabildiği bir yerde
+    // dursaydı, değiştirilip SYSTEM yetkisi kazanmak için kullanılabilirdi.
+    if !crate::install::is_protected(&exe) {
+        bail!(
+            "güvenlik için servis sadece Program Files içinden kurulabilir.\n\
+             Önce kapikulu-tray.exe ile Kapıkulu'yu kurun, sonra şu klasördeki kapikulu.exe'yi kullanın:\n  {}",
+            crate::install::install_dir()
+                .map(|d| d.display().to_string())
+                .unwrap_or_else(|| r"C:\Program Files\Kapikulu".into())
+        );
+    }
     let manager = ServiceManager::local_computer(
         None::<&str>,
         ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE,
@@ -189,6 +200,20 @@ fn uninstall() -> Result<()> {
     svc.delete()?;
     println!("servis kaldırıldı.");
     Ok(())
+}
+
+/// Kapıkulu kaldırılırken servis de kuruluysa durdurup siler. Servis yoksa
+/// hiçbir şey yapmaz; hataları yutar (kaldırma yarıda kalmasın).
+pub fn remove_if_installed() {
+    let Ok(svc) = open(ServiceAccess::STOP | ServiceAccess::QUERY_STATUS | ServiceAccess::DELETE)
+    else {
+        return;
+    };
+    if let Err(e) = stop_svc(&svc).and_then(|()| svc.delete().map_err(Into::into)) {
+        tracing::warn!("servis kaldırılamadı: {e:#}");
+    } else {
+        info!("servis kaldırıldı");
+    }
 }
 
 // ---------------------------------------------------------------------------

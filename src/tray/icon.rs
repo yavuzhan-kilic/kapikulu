@@ -11,8 +11,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, GetSystemMetrics, HICON, ICONINFO, SM_CXSMICON,
 };
 
-pub use crate::icon_art::{GRAY, GREEN};
 use crate::icon_art::pixels;
+pub use crate::icon_art::{GRAY, GREEN};
 
 /// Sistemin küçük simge boyutunda bir HICON üretir. Olmazsa null döner.
 pub fn create(rgb: [u8; 3]) -> HICON {

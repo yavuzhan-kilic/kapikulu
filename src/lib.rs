@@ -9,6 +9,7 @@ pub mod config;
 pub mod conntrack;
 pub mod dns;
 pub mod icon_art;
+pub mod install;
 pub mod logging;
 pub mod parse;
 pub mod service;

@@ -88,16 +88,44 @@ Release derlemesinde bu dosyalar eksikse uyarı gösterilir.
 
 ## Tepsi uygulaması (en kolayı)
 
-`kapikulu-tray.exe` dosyasına çift tıklayın ve Windows'un yönetici izni sorusuna **Evet** deyin. Siyah pencere açılmaz.
-Saatin yanında yeşil bir kapı simgesi belirir. Simge gizli simgeler okunun (`^`) altında olabilir; sürükleyip
-görev çubuğuna bırakabilirsiniz.
+### Kurulum
+
+1. Zip'i bir klasöre çıkarın ve `kapikulu-tray.exe` dosyasına çift tıklayın. Yönetici izni sorusuna **Evet** deyin.
+2. "Kapıkulu bu bilgisayara kurulsun mu?" sorusuna **Evet** deyin. Ardından açılışta otomatik başlayıp
+   başlamayacağı sorulur.
+3. Kurulum şunları yapar:
+   - dosyaları `C:\Program Files\Kapikulu` klasörüne kopyalar
+   - Başlat menüsüne ve masaüstüne "Kapıkulu" kısayolu ekler
+   - programı Windows Ayarları → **Uygulamalar** listesine kaydeder
+   - kurulu kopyayı başlatır
+
+   Zip'i ve çıkardığınız klasörü artık silebilirsiniz.
+
+Kurmadan denemek için 2. adımda **Hayır** deyin; program o seferlik kurulmadan çalışır. Komut satırı argümanıyla
+açılan exe (ör. `kapikulu-tray.exe -9`) kurulum sormaz.
+
+**Güncelleme:** Yeni sürümün `kapikulu-tray.exe` dosyasına çift tıklayın, "güncellensin mi?" sorusuna **Evet** deyin.
+Çalışan eski sürüm kapatılır, dosyalar değiştirilir, otomatik başlatma ayarı korunur.
+
+**Kaldırma:** Simge menüsünden **Kaldır...** ya da Windows Ayarları → Uygulamalar → Kapıkulu → **Kaldır**. Program,
+kısayollar, otomatik başlatma görevi, varsa servis ve kurulum klasörü silinir.
+
+> **Neden Program Files?** Kapıkulu yönetici yetkisiyle çalışır. Otomatik başlatılan exe herkesin yazabildiği bir
+> klasörde (ör. İndirilenler) dursaydı, yönetici olmayan bir zararlı program onu değiştirip bir sonraki açılışta
+> yönetici yetkisi kazanabilirdi. Bu yüzden "Windows ile başlat" ve servis kurulumu yalnızca kurulu kopyada çalışır.
+
+### Kullanım
+
+Siyah pencere açılmaz. Saatin yanında yeşil bir kapı simgesi belirir. Simge gizli simgeler okunun (`^`) altında
+olabilir; sürükleyip görev çubuğuna bırakabilirsiniz.
 
 - **Yeşil simge:** Kapıkulu etkin. **Gri simge:** Kapıkulu durduruldu.
 - Simgeye tıklayınca açılan menü:
   - **Etkin:** Kapıkulu'yu açar veya kapatır.
   - **Windows ile başlat:** Oturum açınca otomatik başlatır. Görev Zamanlayıcı'ya `Kapikulu` adlı bir görev
-    ekler; görev her seferinde yönetici izni sormaz.
+    ekler; görev her seferinde yönetici izni sormaz. Kurulmamış kopyada bunun yerine **Bilgisayara kur...** görünür.
   - **Günlüğü aç:** `kapikulu-tray.log` dosyasını açar.
+  - **Kaldır...:** Kapıkulu'yu bilgisayardan siler (yalnızca kurulu kopyada).
   - **Çıkış:** Kapıkulu'yu kapatır.
 - Argüman verilmezse `--preset turkey` ayarıyla çalışır. Başka ayar için `kapikulu.exe` ile aynı seçenekleri
   verebilirsiniz. Bir kısayolun "Hedef" alanına yazabilirsiniz, örneğin: `kapikulu-tray.exe -9 -v`.
@@ -106,8 +134,6 @@ görev çubuğuna bırakabilirsiniz.
   yüzünden uygulamalar engel sayfasına gitmez.
 - Aynı anda yalnızca bir tepsi uygulaması çalışır. Tepsi uygulamasını **servisle veya `kapikulu.exe` ile birlikte
   çalıştırmayın**; paketler iki kez işlenir.
-- Otomatik başlatmayı kaldırmak için menüden işareti kaldırın veya `schtasks /Delete /TN Kapikulu /F` çalıştırın.
-
 ## Kullanım
 
 Komut istemini veya PowerShell'i **Yönetici olarak çalıştır** ile açın:
@@ -258,9 +284,12 @@ Not: Yardım metni Türkçedir, ancak clap'in bazı ayrıştırma hata mesajlar�
 
 ## Windows servisi
 
+Servis yalnızca **kurulu** `kapikulu.exe` ile kurulabilir (bkz. [Tepsi uygulaması](#tepsi-uygulaması-en-kolayı)).
 Yönetici komut isteminde:
 
 ```powershell
+cd "C:\Program Files\Kapikulu"
+
 # Kur ve başlat (açılışta otomatik başlar, çökerse 5 sn sonra yeniden başlar)
 kapikulu.exe service install --preset turkey
 
@@ -275,16 +304,15 @@ kapikulu.exe service uninstall
 ```
 
 - Servis adı `Kapikulu`, görünen ad "Kapıkulu DPI Atlatma". `services.msc` içinden de yönetilebilir.
-- Servis, exe'yi **kurulduğu konumdan** çalıştırır. Exe'yi ve WinDivert dosyalarını taşımadan önce servisi kaldırın.
 - Günlük dosyası exe'nin yanındaki `kapikulu.log`. Her başlangıçta sıfırlanır. Ayrıntılı günlük için kurulumda `-v` ekleyin.
 - Ayarları değiştirmek için: `service uninstall`, ardından yeni seçeneklerle `service install`.
 
 ### Tamamen kaldırma
 
-1. `kapikulu.exe service uninstall`
+1. Windows Ayarları → Uygulamalar → Kapıkulu → **Kaldır** (servisi de kaldırır). Sadece servisi kaldırmak için:
+   `kapikulu.exe service uninstall`
 2. WinDivert sürücüsü, onu kullanan son program kapanınca kendini kaldırır. Hâlâ yüklü görünüyorsa:
    `sc stop WinDivert` (ve gerekirse `sc delete WinDivert`).
-3. Klasörü silin.
 
 ## Sorun giderme
 

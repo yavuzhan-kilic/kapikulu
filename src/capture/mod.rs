@@ -170,7 +170,9 @@ fn flush_dns_cache() {
         .status()
     {
         Ok(s) if s.success() => info!("DNS önbelleği temizlendi"),
-        Ok(s) => warn!("DNS önbelleği temizlenemedi ({s}); gerekirse 'ipconfig /flushdns' çalıştırın"),
+        Ok(s) => {
+            warn!("DNS önbelleği temizlenemedi ({s}); gerekirse 'ipconfig /flushdns' çalıştırın")
+        }
         Err(e) => warn!("ipconfig çalıştırılamadı: {e}"),
     }
 }

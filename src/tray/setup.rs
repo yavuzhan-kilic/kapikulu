@@ -1,0 +1,173 @@
+//! Kurulum, güncelleme ve kaldırma pencereleri (tepsi uygulaması için).
+//!
+//! Akış:
+//! - Zip'ten açılan exe'ye çift tıklanınca kurulmak isteyip istemediğini sorar.
+//!   Kurulursa dosyaları Program Files'a kopyalar, kurulu kopyayı başlatır.
+//! - Zaten kuruluysa güncellemeyi ya da kurulu olanı açmayı önerir.
+//! - `--uninstall` (Ayarlar → Uygulamalar → Kaldır buradan geçer) her şeyi siler.
+
+use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use tracing::{info, warn};
+use windows_sys::Win32::Foundation::CloseHandle;
+use windows_sys::Win32::System::Threading::OpenMutexW;
+use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_CLOSE};
+
+use super::{Answer, CLASS_NAME, MUTEX_NAME, ask, autostart, message_box, wide};
+use crate::install;
+
+const SYNCHRONIZE: u32 = 0x0010_0000;
+
+/// Çalışan bir tepsi uygulaması varsa kapanmasını ister ve tamamen kapanana
+/// kadar (en fazla 15 sn) bekler. Exe dosyası ancak program kapanınca
+/// üzerine yazılabiliyor.
+pub fn close_running_instance() {
+    let class = wide(CLASS_NAME);
+    let mutex = wide(MUTEX_NAME);
+    // SAFETY: düz Win32 çağrıları; tutamaçlar hemen kapatılıyor.
+    unsafe {
+        let hwnd = FindWindowW(class.as_ptr(), std::ptr::null());
+        if !hwnd.is_null() {
+            info!("çalışan Kapıkulu kapatılıyor");
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(15) {
+            let h = OpenMutexW(SYNCHRONIZE, 0, mutex.as_ptr());
+            if h.is_null() {
+                return; // kimse çalışmıyor
+            }
+            CloseHandle(h);
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+    warn!("çalışan Kapıkulu 15 saniyede kapanmadı");
+}
+
+fn launch(exe: &Path) -> Result<()> {
+    let mut cmd = Command::new(exe);
+    if let Some(dir) = exe.parent() {
+        cmd.current_dir(dir);
+    }
+    cmd.spawn().context("Kapıkulu başlatılamadı")?;
+    Ok(())
+}
+
+/// Argümansız açılan, kurulu olmayan kopya için. `true` dönerse kurmadan
+/// (taşınabilir olarak) çalışmaya devam edilir.
+pub fn offer_install() -> Result<bool> {
+    let cur = env!("CARGO_PKG_VERSION");
+    if let Some(v) = install::installed_version() {
+        let ans = ask(
+            &format!(
+                "Kapıkulu bu bilgisayarda zaten kurulu (sürüm {v}).\n\n\
+                 Bu dosyadaki sürümle ({cur}) güncellensin mi?\n\n\
+                 Evet: güncelle\nHayır: kurulu olanı aç\nİptal: çık"
+            ),
+            true,
+        );
+        match ans {
+            Answer::Yes => install_flow(false)?,
+            Answer::No => launch(&install::installed_exe().context("kurulum yolu bulunamadı")?)?,
+            Answer::Cancel => {}
+        }
+        return Ok(false);
+    }
+    let dir = install::install_dir().context("Program Files bulunamadı")?;
+    let ans = ask(
+        &format!(
+            "Kapıkulu bu bilgisayara kurulsun mu?\n\n\
+             Program {} klasörüne kurulur, Başlat menüsüne ve masaüstüne kısayol eklenir. \
+             İstediğin zaman Ayarlar → Uygulamalar bölümünden kaldırabilirsin.\n\n\
+             Evet: kur\nHayır: kurmadan bu seferlik çalıştır\nİptal: çık",
+            dir.display()
+        ),
+        true,
+    );
+    match ans {
+        Answer::Yes => {
+            install_flow(true)?;
+            Ok(false)
+        }
+        Answer::No => Ok(true),
+        Answer::Cancel => Ok(false),
+    }
+}
+
+/// Dosyaları kopyalar, kaydeder, kısayolları oluşturur ve kurulu kopyayı
+/// başlatır. `fresh` ise otomatik başlatmayı sorar.
+pub fn install_flow(fresh: bool) -> Result<()> {
+    let src = std::env::current_exe().context("exe yolu bulunamadı")?;
+    let src_dir = src.parent().context("exe klasörü bulunamadı")?;
+    let dir = install::install_dir().context("Program Files bulunamadı")?;
+    let exe = dir.join("kapikulu-tray.exe");
+
+    close_running_instance();
+    let size = if install::running_installed() {
+        0
+    } else {
+        install::copy_files(src_dir, &dir)?
+    };
+    install::register(&dir, size)?;
+    if let Err(e) = install::create_shortcuts(&dir) {
+        // Kısayol olmadan da çalışır; kurulumu yarıda bırakmıyoruz.
+        warn!("{e:#}");
+    }
+
+    if fresh {
+        let ans = ask(
+            "Kapıkulu bilgisayar açılınca kendiliğinden başlasın mı?\n\n\
+             Bunu sonradan simgenin menüsündeki \"Windows ile başlat\" ile değiştirebilirsin.",
+            false,
+        );
+        if ans == Answer::Yes {
+            autostart::enable(&exe, &[])?;
+        } else if autostart::is_enabled() {
+            // Eski (kurulmamış) bir kopyanın görevi kalmış olabilir.
+            let _ = autostart::disable();
+        }
+    } else if autostart::is_enabled() {
+        // Görev eski bir yeri gösteriyor olabilir; kurulu kopyaya çeviriyoruz.
+        autostart::enable(&exe, &[])?;
+    }
+    info!("kuruldu: {}", dir.display());
+    launch(&exe)
+}
+
+/// Her şeyi kaldırır. `yes` ise onay sormaz, `quiet` ise sondaki
+/// "kaldırıldı" mesajını da göstermez (sessiz kaldırma).
+pub fn uninstall_flow(yes: bool, quiet: bool) -> Result<()> {
+    if !yes && ask("Kapıkulu bilgisayardan kaldırılsın mı?", false) != Answer::Yes {
+        return Ok(());
+    }
+    close_running_instance();
+    if autostart::is_enabled() {
+        let _ = autostart::disable();
+    }
+    crate::service::remove_if_installed();
+    install::remove_shortcuts();
+    install::unregister();
+
+    let Some(dir) = install::install_dir() else {
+        return Ok(());
+    };
+    if install::running_installed() {
+        // Kendi exe'mizi silemiyoruz; biz kapandıktan sonra silinecek.
+        if !quiet {
+            message_box("Kapıkulu kaldırıldı.", false);
+        }
+        install::delete_dir_later(&dir)?;
+    } else {
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir)
+                .with_context(|| format!("{} silinemedi", dir.display()))?;
+        }
+        if !quiet {
+            message_box("Kapıkulu kaldırıldı.", false);
+        }
+    }
+    Ok(())
+}
