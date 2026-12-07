@@ -2,7 +2,7 @@
 name = "kapikulu"
 version = "0.2.1"
 edition = "2024"
-description = "KapÄ±kulu: Windows iÃ§in WinDivert tabanlÄ± DPI atlatma aracÄ±"
+description = "Kapıkulu: Windows için WinDivert tabanlı DPI atlatma aracı"
 license = "MIT"
 readme = "README.md"
 build = "build.rs"
@@ -14,11 +14,11 @@ path = "src/lib.rs"
 [[bin]]
 name = "kapikulu"
 path = "src/main.rs"
-# Exe'ye requireAdministrator manifesti gÃ¶mÃ¼lÃ¼yor; test harness'Ä± yÃ¶netici
-# yetkisi istemesin diye bin hedefinde test yok. TÃ¼m testler kÃ¼tÃ¼phanede.
+# Exe'ye requireAdministrator manifesti gömülüyor; test harness'ı yönetici
+# yetkisi istemesin diye bin hedefinde test yok. Tüm testler kütüphanede.
 test = false
 
-# Tepsi (bildirim alanÄ±) uygulamasÄ±; `--no-default-features` ile kapatÄ±labilir.
+# Tepsi (bildirim alanı) uygulaması; `--no-default-features` ile kapatılabilir.
 [[bin]]
 name = "kapikulu-tray"
 path = "src/bin/kapikulu-tray.rs"
