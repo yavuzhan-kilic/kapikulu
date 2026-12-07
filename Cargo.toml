@@ -1,6 +1,6 @@
 [package]
 name = "kapikulu"
-version = "0.2.1"
+version = "0.2.0"
 edition = "2024"
 description = "Kapıkulu: Windows için WinDivert tabanlı DPI atlatma aracı"
 license = "MIT"
