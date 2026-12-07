@@ -6,7 +6,7 @@
 //! - Zaten kuruluysa güncellemeyi ya da kurulu olanı açmayı önerir.
 //! - `--uninstall` (Ayarlar → Uygulamalar → Kaldır buradan geçer) her şeyi siler.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -101,9 +101,94 @@ fn launch(exe: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Argümansız açılan, kurulu olmayan kopya için. `true` dönerse kurmadan
-/// (taşınabilir olarak) çalışmaya devam edilir.
+/// Kurulumda kullanıcının seçtikleri.
+#[derive(Debug, Clone, Copy)]
+pub struct InstallOpts {
+    pub desktop: bool,
+    pub autostart: bool,
+}
+
+/// Kurulumun bütün adımları. `progress(yüzde, durum, ayrıntı)` ile ilerlemeyi
+/// bildirir ve kurulu exe'nin yolunu döndürür. Başka bir thread'den de
+/// çağrılabilir (sihirbaz öyle yapıyor).
+pub fn install_steps(
+    opts: &InstallOpts,
+    progress: &mut dyn FnMut(u32, &str, &str),
+) -> Result<PathBuf> {
+    let src = std::env::current_exe().context("exe yolu bulunamadı")?;
+    let src_dir = src.parent().context("exe klasörü bulunamadı")?;
+    let dir = install::install_dir().context("Program Files bulunamadı")?;
+    let exe = dir.join("kapikulu-tray.exe");
+
+    progress(5, "Çalışan Kapıkulu kapatılıyor...", "");
+    close_running_instance();
+
+    let size = if install::running_installed() {
+        0
+    } else {
+        install::copy_files(src_dir, &dir, &mut |i, n, name| {
+            let pct = 10 + (60 * i / n.max(1)) as u32;
+            progress(pct, "Dosyalar kopyalanıyor...", name);
+        })?
+    };
+
+    progress(72, "Uygulamalar listesine kaydediliyor...", "");
+    install::register(&dir, size)?;
+
+    progress(80, "Kısayollar oluşturuluyor...", "");
+    if let Err(e) = install::create_shortcuts(&dir, opts.desktop) {
+        // Kısayol olmadan da çalışır; kurulumu yarıda bırakmıyoruz.
+        warn!("{e:#}");
+    }
+
+    progress(92, "Otomatik başlatma ayarlanıyor...", "");
+    if opts.autostart {
+        autostart::enable(&exe, &[])?;
+    } else if autostart::is_enabled() {
+        let _ = autostart::disable();
+    }
+
+    progress(100, "Tamamlandı.", "");
+    info!("kuruldu: {}", dir.display());
+    Ok(exe)
+}
+
+/// Kurulum sihirbazını açar ve sonucuna göre davranır. Sihirbaz açılamazsa
+/// eski soru kutularına düşer. `true` dönerse kurmadan (taşınabilir olarak)
+/// çalışmaya devam edilir.
 pub fn offer_install() -> Result<bool> {
+    run_wizard(true)
+}
+
+/// Tepsi menüsündeki "Bilgisayara kur..." (`--install`) için.
+pub fn install_command() -> Result<()> {
+    run_wizard(false).map(|_| ())
+}
+
+fn run_wizard(allow_portable: bool) -> Result<bool> {
+    let installed = install::installed_version();
+    let Some(outcome) = super::wizard::run(installed, allow_portable) else {
+        return if allow_portable {
+            offer_install_basic()
+        } else {
+            install_flow_basic(true).map(|()| false)
+        };
+    };
+    match outcome {
+        super::wizard::Outcome::Installed { launch: true }
+        | super::wizard::Outcome::OpenInstalled => {
+            launch(&install::installed_exe().context("kurulum yolu bulunamadı")?)?;
+            Ok(false)
+        }
+        super::wizard::Outcome::Installed { launch: false } | super::wizard::Outcome::Cancelled => {
+            Ok(false)
+        }
+        super::wizard::Outcome::Portable => Ok(true),
+    }
+}
+
+/// Sihirbaz açılamazsa kullanılan basit (soru kutulu) kurulum.
+fn offer_install_basic() -> Result<bool> {
     let cur = env!("CARGO_PKG_VERSION");
     if let Some(v) = install::installed_version() {
         let ans = ask(
@@ -115,7 +200,7 @@ pub fn offer_install() -> Result<bool> {
             true,
         );
         match ans {
-            Answer::Yes => install_flow(false)?,
+            Answer::Yes => install_flow_basic(false)?,
             Answer::No => launch(&install::installed_exe().context("kurulum yolu bulunamadı")?)?,
             Answer::Cancel => {}
         }
@@ -134,7 +219,7 @@ pub fn offer_install() -> Result<bool> {
     );
     match ans {
         Answer::Yes => {
-            install_flow(true)?;
+            install_flow_basic(true)?;
             Ok(false)
         }
         Answer::No => Ok(true),
@@ -142,43 +227,23 @@ pub fn offer_install() -> Result<bool> {
     }
 }
 
-/// Dosyaları kopyalar, kaydeder, kısayolları oluşturur ve kurulu kopyayı
-/// başlatır. `fresh` ise otomatik başlatmayı sorar.
-pub fn install_flow(fresh: bool) -> Result<()> {
-    let src = std::env::current_exe().context("exe yolu bulunamadı")?;
-    let src_dir = src.parent().context("exe klasörü bulunamadı")?;
-    let dir = install::install_dir().context("Program Files bulunamadı")?;
-    let exe = dir.join("kapikulu-tray.exe");
-
-    close_running_instance();
-    let size = if install::running_installed() {
-        0
-    } else {
-        install::copy_files(src_dir, &dir)?
-    };
-    install::register(&dir, size)?;
-    if let Err(e) = install::create_shortcuts(&dir) {
-        // Kısayol olmadan da çalışır; kurulumu yarıda bırakmıyoruz.
-        warn!("{e:#}");
-    }
-
-    if fresh {
-        let ans = ask(
+/// Soru kutulu kurulum: `fresh` ise otomatik başlatmayı sorar, güncellemede
+/// mevcut ayarı korur. Sonunda kurulu kopyayı başlatır.
+fn install_flow_basic(fresh: bool) -> Result<()> {
+    let autostart = if fresh {
+        ask(
             "Kapıkulu bilgisayar açılınca kendiliğinden başlasın mı?\n\n\
              Bunu sonradan simgenin menüsündeki \"Windows ile başlat\" ile değiştirebilirsin.",
             false,
-        );
-        if ans == Answer::Yes {
-            autostart::enable(&exe, &[])?;
-        } else if autostart::is_enabled() {
-            // Eski (kurulmamış) bir kopyanın görevi kalmış olabilir.
-            let _ = autostart::disable();
-        }
-    } else if autostart::is_enabled() {
-        // Görev eski bir yeri gösteriyor olabilir; kurulu kopyaya çeviriyoruz.
-        autostart::enable(&exe, &[])?;
-    }
-    info!("kuruldu: {}", dir.display());
+        ) == Answer::Yes
+    } else {
+        autostart::is_enabled()
+    };
+    let opts = InstallOpts {
+        desktop: fresh || install::desktop_shortcut_exists(),
+        autostart,
+    };
+    let exe = install_steps(&opts, &mut |_, _, _| {})?;
     launch(&exe)
 }
 

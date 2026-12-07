@@ -1,6 +1,6 @@
 //! Derleme betiği. Üç iş yapıyor:
 //! 1. Yönetici izni isteyen `kapikulu.manifest` dosyasını exe'ye gömüyor.
-//! 2. Simgeyi ve sürüm bilgisini exe'lere ekliyor.
+//! 2. Simgeyi, sürüm bilgisini ve kurulum sihirbazının sayfalarını exe'lere ekliyor.
 //! 3. WinDivert dosyalarını `vendor/windivert/<mimari>/` klasöründen (ya da¦   `WINDIVERT_PATH`'ten) alıp exe'nin yanına kopyalıyor.
 
 use std::env;
@@ -25,10 +25,58 @@ fn main() {
 #[path = "src/icon_art.rs"]
 mod icon_art;
 
+#[allow(dead_code)]
+#[path = "src/tray/wizard_ids.rs"]
+mod wizard_ids;
+
+/// Kurulum sihirbazının sayfaları (sadece tepsi exe'sine). Yazılar boş; hepsini
+/// kod çalışırken koyuyor. Stiller sayı olarak yazıldı, çünkü .rc derleyicisine
+/// windows.h'yi bulduramayabiliriz.
+fn wizard_dialogs() -> String {
+    use wizard_ids::*;
+    // DS_SHELLFONT | WS_CHILD | WS_DISABLED | WS_CAPTION
+    const PAGE: &str = "0x48 | 0x40000000 | 0x08000000 | 0x00C00000";
+    // ES_READONLY | ES_AUTOHSCROLL | WS_BORDER, ve NOT WS_TABSTOP. EDITTEXT
+    // varsayılan olarak sekme durağı; öyle kalırsa açılışta odak buraya gelip
+    // yol seçili görünüyor.
+    const READONLY_EDIT: &str = "0x0800 | 0x0080 | 0x00800000 | NOT 0x00010000";
+    let page = |id: u16, h: u16, body: String| {
+        format!(
+            "{id} DIALOGEX 0, 0, 300, {h}\nSTYLE {PAGE}\nCAPTION \"Kapıkulu\"\n\
+             FONT 9, \"Segoe UI\", 400, 0, 0x1\nBEGIN\n{body}END\n"
+        )
+    };
+    let welcome = format!(
+        "    LTEXT \"\", {IDC_INTRO}, 0, 0, 300, 28\n\
+         \x20   LTEXT \"\", {IDC_PATH_LABEL}, 0, 36, 300, 9\n\
+         \x20   EDITTEXT {IDC_PATH}, 0, 47, 300, 13, {READONLY_EDIT}\n\
+         \x20   AUTOCHECKBOX \"\", {IDC_DESKTOP}, 0, 70, 300, 10\n\
+         \x20   AUTOCHECKBOX \"\", {IDC_AUTOSTART}, 0, 84, 300, 10\n\
+         \x20   LTEXT \"\", {IDC_NOTE}, 0, 106, 300, 22\n\
+         \x20   PUSHBUTTON \"\", {IDC_PORTABLE}, 0, 136, 110, 14\n"
+    );
+    let progress = format!(
+        "    LTEXT \"\", {IDC_STATUS}, 0, 0, 300, 9\n\
+         \x20   CONTROL \"\", {IDC_PROGRESS}, \"msctls_progress32\", 0x00800000, 0, 14, 300, 10\n\
+         \x20   LTEXT \"\", {IDC_DETAIL}, 0, 30, 300, 9\n"
+    );
+    let finish = format!(
+        "    LTEXT \"\", {IDC_DONE}, 0, 0, 300, 48\n\
+         \x20   AUTOCHECKBOX \"\", {IDC_LAUNCH}, 0, 56, 300, 10\n"
+    );
+    [
+        page(PAGE_WELCOME, 162, welcome),
+        page(PAGE_PROGRESS, 162, progress),
+        page(PAGE_FINISH, 162, finish),
+    ]
+    .join("\n")
+}
+
 /// Exe'lere simge ve sürüm bilgisi ekler. Görev Yöneticisi ve Dosya Gezgini
 /// "Kapıkulu" adını ve simgeyi buradan okuyor.
 fn embed_resources() {
     println!("cargo:rerun-if-changed=src/icon_art.rs");
+    println!("cargo:rerun-if-changed=src/tray/wizard_ids.rs");
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     let ico = out.join("kapikulu.ico");
     let sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256];
@@ -47,7 +95,12 @@ fn embed_resources() {
     };
     for (bin, description) in bins {
         let rc = out.join(format!("{bin}.rc"));
-        if let Err(e) = fs::write(&rc, rc_source(&ico, bin, description)) {
+        let mut src = rc_source(&ico, bin, description);
+        if *bin == "kapikulu-tray" {
+            src.push('\n');
+            src.push_str(&wizard_dialogs());
+        }
+        if let Err(e) = fs::write(&rc, src) {
             println!("cargo:warning={bin}.rc yazılamadı: {e}");
             continue;
         }

@@ -12,6 +12,8 @@
 pub mod autostart;
 pub mod icon;
 pub mod setup;
+mod wizard;
+mod wizard_ids;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -570,6 +572,14 @@ pub fn run() -> Result<()> {
     let verbose = raw.iter().any(|a| a == "-v" || a == "--verbose");
     // Günlük açılmasa da çalışmaya devam edebiliriz.
     let _ = logging::init_file(&log_path, verbose);
+    // Geliştirirken sihirbazın görünüşüne yönetici izni olmadan bakmak için.
+    // Release derlemede yok. "Kur"a basılırsa kurulum yetki hatasıyla durur.
+    #[cfg(debug_assertions)]
+    if raw.first().map(String::as_str) == Some("--wizard-preview") {
+        let update = std::env::var("KAPIKULU_WIZARD_UPDATE").ok();
+        info!("önizleme sonucu: {:?}", wizard::run(update, true));
+        return Ok(());
+    }
     if !capture::is_elevated() {
         bail!("Yönetici yetkisi gerekli. Exe'ye sağ tıklayıp 'Yönetici olarak çalıştır' deyin.");
     }
@@ -577,7 +587,7 @@ pub fn run() -> Result<()> {
 
     // Kurma / kaldırma komutları (Ayarlar → Uygulamalar → Kaldır da buraya gelir).
     match raw.first().map(String::as_str) {
-        Some("--install") => return setup::install_flow(true),
+        Some("--install") => return setup::install_command(),
         Some("--uninstall") => {
             let has = |f: &str| raw.iter().any(|a| a == f);
             return setup::uninstall_flow(has("--yes"), has("--quiet"));

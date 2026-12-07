@@ -91,21 +91,22 @@ Release derlemesinde bu dosyalar eksikse uyarı gösterilir.
 ### Kurulum
 
 1. Zip'i bir klasöre çıkarın ve `kapikulu-tray.exe` dosyasına çift tıklayın. Yönetici izni sorusuna **Evet** deyin.
-2. "Kapıkulu bu bilgisayara kurulsun mu?" sorusuna **Evet** deyin. Ardından açılışta otomatik başlayıp
-   başlamayacağı sorulur.
+2. Kurulum sihirbazı açılır. İsterseniz masaüstü kısayolunu ve "Windows açılınca başlat" seçeneğini
+   değiştirip **Kur**'a basın.
 3. Kurulum şunları yapar:
    - dosyaları `C:\Program Files\Kapikulu` klasörüne kopyalar
-   - Başlat menüsüne ve masaüstüne "Kapıkulu" kısayolu ekler
+   - Başlat menüsüne (isterseniz masaüstüne de) "Kapıkulu" kısayolu ekler
    - programı Windows Ayarları → **Uygulamalar** listesine kaydeder
-   - kurulu kopyayı başlatır
+4. Son sayfada **Bitir**'e basın. "Kapıkulu'yu şimdi başlat" işaretliyse kurulu kopya başlar.
 
    Zip'i ve çıkardığınız klasörü artık silebilirsiniz.
 
-Kurmadan denemek için 2. adımda **Hayır** deyin; program o seferlik kurulmadan çalışır. Komut satırı argümanıyla
-açılan exe (ör. `kapikulu-tray.exe -9`) kurulum sormaz.
+Kurmadan denemek için sihirbazın ilk sayfasında **Kurmadan çalıştır**'a basın; program o seferlik kurulmadan
+çalışır. Komut satırı argümanıyla açılan exe (ör. `kapikulu-tray.exe -9`) sihirbazı açmaz.
 
-**Güncelleme:** Yeni sürümün `kapikulu-tray.exe` dosyasına çift tıklayın, "güncellensin mi?" sorusuna **Evet** deyin.
-Çalışan eski sürüm kapatılır, dosyalar değiştirilir, otomatik başlatma ayarı korunur.
+**Güncelleme:** Yeni sürümün `kapikulu-tray.exe` dosyasına çift tıklayın, sihirbazda **Güncelle**'ye basın.
+Çalışan eski sürüm kapatılır, dosyalar değiştirilir. Masaüstü kısayolu ve otomatik başlatma ayarı mevcut
+durumuyla gelir.
 
 **Kaldırma:** Simge menüsünden **Kaldır...** ya da Windows Ayarları → Uygulamalar → Kapıkulu → **Kaldır**. Program,
 kısayollar, otomatik başlatma görevi, varsa servis ve kurulum klasörü silinir.

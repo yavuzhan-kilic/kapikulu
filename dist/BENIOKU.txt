@@ -16,23 +16,24 @@ KURULUM
      "Ek bilgi" -> "Yine de çalıştır".
    - Yönetici izni sorulursa "Evet" de.
 
-3. "Kapıkulu bu bilgisayara kurulsun mu?" sorusuna "Evet" de.
-   Sonra "bilgisayar açılınca kendiliğinden başlasın mı?" diye sorar,
-   istediğini seç.
-   Program C:\Program Files\Kapikulu klasörüne kurulur; Başlat menüsüne
-   ve masaüstüne "Kapıkulu" kısayolu eklenir. Zip'i ve çıkardığın
-   klasörü artık silebilirsin.
+3. Kurulum penceresi açılır. İstersen "Masaüstüne kısayol ekle" ve
+   "Windows açılınca Kapıkulu'yu başlat" seçeneklerini değiştir,
+   sonra "Kur"a bas. Bitince "Bitir"e bas.
+   Program C:\Program Files\Kapikulu klasörüne kurulur ve Başlat
+   menüsüne "Kapıkulu" kısayolu eklenir. Zip'i ve çıkardığın klasörü
+   artık silebilirsin.
 
 4. Saatin yanında YEŞİL bir kapı simgesi çıkar. Bu, programın çalıştığı
    anlamına gelir. Görmüyorsan saatin yanındaki ^ okuna tıkla.
 
 5. Engellenen uygulama zaten açıksa kapatıp yeniden aç.
 
-Kurmak istemezsen 3. adımda "Hayır" de, program bu seferlik kurulmadan
-çalışır (bu durumda "Windows ile başlat" kullanılamaz).
+Kurmak istemezsen kurulum penceresinde "Kurmadan çalıştır"a bas,
+program bu seferlik kurulmadan çalışır (bu durumda "Windows ile başlat"
+kullanılamaz).
 
 Yeni bir sürüm çıkınca: yeni zip'teki kapikulu-tray.exe'ye çift tıkla,
-"güncellensin mi?" sorusuna "Evet" de.
+açılan pencerede "Güncelle"ye bas.
 
 
 KULLANIM

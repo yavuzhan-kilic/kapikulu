@@ -21,7 +21,10 @@ use windows_sys::Win32::System::Registry::{
     REG_SZ, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW,
     RegGetValueW, RegSetValueExW,
 };
-use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath};
+use windows_sys::Win32::UI::Shell::{
+    FOLDERID_ProgramFiles, FOLDERID_PublicDesktop, SHGetKnownFolderPath,
+};
+use windows_sys::core::GUID;
 
 /// Kurulum klasörünün adı (Program Files altında).
 pub const DIR_NAME: &str = "Kapikulu";
@@ -45,13 +48,17 @@ fn wstr(s: &str) -> Vec<u16> {
     wide(s.as_ref())
 }
 
-/// `C:\Program Files`. Ortam değişkenine değil Windows'un kendisine soruyoruz.
-pub fn program_files() -> Option<PathBuf> {
+/// Windows'un bilinen bir klasörünün yolu. Ortam değişkenine değil Windows'un
+/// kendisine soruyoruz.
+fn known_folder(id: &GUID) -> Option<PathBuf> {
     let mut p: *mut u16 = std::ptr::null_mut();
     // SAFETY: Windows'un ayırdığı dizeyi okuyup CoTaskMemFree ile bırakıyoruz.
     unsafe {
-        let hr = SHGetKnownFolderPath(&FOLDERID_ProgramFiles, 0, std::ptr::null_mut(), &mut p);
+        let hr = SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut p);
         if hr < 0 || p.is_null() {
+            if !p.is_null() {
+                CoTaskMemFree(p.cast());
+            }
             return None;
         }
         let len = (0..).take_while(|&i| *p.add(i) != 0).count();
@@ -59,6 +66,16 @@ pub fn program_files() -> Option<PathBuf> {
         CoTaskMemFree(p.cast());
         Some(PathBuf::from(s))
     }
+}
+
+/// `C:\Program Files`.
+pub fn program_files() -> Option<PathBuf> {
+    known_folder(&FOLDERID_ProgramFiles)
+}
+
+/// Ortak masaüstünde Kapıkulu kısayolu var mı?
+pub fn desktop_shortcut_exists() -> bool {
+    known_folder(&FOLDERID_PublicDesktop).is_some_and(|d| d.join(SHORTCUT_NAME).exists())
 }
 
 pub fn install_dir() -> Option<PathBuf> {
@@ -136,11 +153,17 @@ pub fn installed_version() -> Option<String> {
 
 /// Dosyaları `src_dir`'den kurulum klasörüne kopyalar. Dosya kilitliyse
 /// (program yeni kapandıysa sürücü dosyası bir süre kilitli kalabiliyor)
-/// birkaç kez dener; içerik zaten aynıysa kopyalamaz.
-pub fn copy_files(src_dir: &Path, dest: &Path) -> Result<u64> {
+/// birkaç kez dener; içerik zaten aynıysa kopyalamaz. `progress` her dosyadan
+/// önce (sıra, toplam, ad) ile çağrılıyor.
+pub fn copy_files(
+    src_dir: &Path,
+    dest: &Path,
+    progress: &mut dyn FnMut(usize, usize, &str),
+) -> Result<u64> {
     std::fs::create_dir_all(dest).with_context(|| format!("{} oluşturulamadı", dest.display()))?;
     let mut total = 0;
-    for (name, required) in FILES {
+    for (i, (name, required)) in FILES.iter().enumerate() {
+        progress(i, FILES.len(), name);
         let src = src_dir.join(name);
         if !src.exists() {
             if *required {
@@ -282,13 +305,30 @@ fn ps_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
-fn shortcut_dirs_ps() -> &'static str {
-    "@([Environment]::GetFolderPath('CommonPrograms'), [Environment]::GetFolderPath('CommonDesktopDirectory'))"
+const PROGRAMS_PS: &str = "[Environment]::GetFolderPath('CommonPrograms')";
+const DESKTOP_PS: &str = "[Environment]::GetFolderPath('CommonDesktopDirectory')";
+
+fn shortcut_dirs_ps() -> String {
+    format!("@({PROGRAMS_PS}, {DESKTOP_PS})")
 }
 
-/// Başlat menüsüne ve masaüstüne (tüm kullanıcılar için) kısayol koyar.
-pub fn create_shortcuts(dir: &Path) -> Result<()> {
+/// Başlat menüsüne (tüm kullanıcılar için) kısayol koyar. `desktop` ise
+/// masaüstüne de koyar, değilse masaüstünde eskiden kalan kısayolu siler.
+pub fn create_shortcuts(dir: &Path, desktop: bool) -> Result<()> {
     let exe = dir.join("kapikulu-tray.exe");
+    let name = ps_quote(SHORTCUT_NAME);
+    let dirs = if desktop {
+        shortcut_dirs_ps()
+    } else {
+        format!("@({PROGRAMS_PS})")
+    };
+    let cleanup = if desktop {
+        String::new()
+    } else {
+        format!(
+            "Remove-Item -LiteralPath (Join-Path {DESKTOP_PS} {name}) -Force -ErrorAction SilentlyContinue\n"
+        )
+    };
     let script = format!(
         "$ErrorActionPreference = 'Stop'\n\
          $sh = New-Object -ComObject WScript.Shell\n\
@@ -298,9 +338,8 @@ pub fn create_shortcuts(dir: &Path) -> Result<()> {
            $l.WorkingDirectory = {dir}\n\
            $l.Description = 'Kapıkulu DPI atlatma'\n\
            $l.Save()\n\
-         }}",
-        dirs = shortcut_dirs_ps(),
-        name = ps_quote(SHORTCUT_NAME),
+         }}\n\
+         {cleanup}",
         exe = ps_quote(&exe.display().to_string()),
         dir = ps_quote(&dir.display().to_string()),
     );
