@@ -6,8 +6,8 @@
 //! beklediğimiz bir döngüye girmiyoruz. İki sunucunun sertifikasında da IP
 //! adresi yazılı, Windows doğrulamayı normal şekilde yapıyor.
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
@@ -24,23 +24,42 @@ const BACKOFF: Duration = Duration::from_secs(30);
 const MAX_ANSWER: usize = 65_000;
 const DNS_HEADER_LEN: usize = 12;
 
+type Clients = Arc<Vec<(&'static str, Client)>>;
+
 pub struct Resolver {
-    clients: Vec<(&'static str, Client)>,
+    /// `reset` bunları yenisiyle değiştiriyor. Süren sorgular eski kopyayı
+    /// (Arc) bitirene kadar tutuyor, sonra eski bağlantılar kapanıyor.
+    clients: Mutex<Clients>,
     preferred: AtomicUsize,
     down_until: Mutex<Option<Instant>>,
 }
 
+fn connect() -> Result<Clients> {
+    let v = SERVERS
+        .iter()
+        .map(|(name, ip)| Ok((*name, Client::new(ip, 443, TIMEOUT, false)?)))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Arc::new(v))
+}
+
 impl Resolver {
     pub fn new() -> Result<Resolver> {
-        let clients = SERVERS
-            .iter()
-            .map(|(name, ip)| Ok((*name, Client::new(ip, 443, TIMEOUT, false)?)))
-            .collect::<Result<Vec<_>>>()?;
         Ok(Resolver {
-            clients,
+            clients: Mutex::new(connect()?),
             preferred: AtomicUsize::new(0),
             down_until: Mutex::new(None),
         })
+    }
+
+    /// Ağ değişti: eski HTTPS bağlantılarını bırakıp baştan başlıyoruz. Ağ
+    /// yokken alınan hatalar yüzünden kurulan bekleme de siliniyor.
+    pub fn reset(&self) {
+        match connect() {
+            Ok(c) => *self.clients.lock().unwrap_or_else(|e| e.into_inner()) = c,
+            Err(e) => warn!("DoH istemcisi yenilenemedi: {e:#}"),
+        }
+        *self.down_until.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.preferred.store(0, Ordering::Relaxed);
     }
 
     /// Ham DNS sorgusunu (UDP yükü) sorar, aynı işlem kimliğiyle ham cevabı döndürür.
@@ -59,12 +78,13 @@ impl Resolver {
         body[0] = 0;
         body[1] = 0;
 
+        let clients = Arc::clone(&self.clients.lock().unwrap_or_else(|e| e.into_inner()));
         let first = self.preferred.load(Ordering::Relaxed);
-        let n = self.clients.len();
+        let n = clients.len();
         let mut last_err = None;
         for i in 0..n {
             let idx = (first + i) % n;
-            let (name, client) = &self.clients[idx];
+            let (name, client) = &clients[idx];
             match ask(client, &body) {
                 Ok(mut ans) => {
                     ans[0] = q[0];

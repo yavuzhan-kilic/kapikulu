@@ -29,7 +29,7 @@ use std::thread::JoinHandle;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
@@ -65,6 +65,8 @@ const NIN_BALLOONUSERCLICK: u32 = 0x0405;
 /// Güncelleme kontrolü açılıştan ne kadar sonra yapılsın. Hemen yapmıyoruz,
 /// motor yeni başlamışken ve ağ daha oturmamışken istek atmanın anlamı yok.
 const UPDATE_DELAY: std::time::Duration = std::time::Duration::from_secs(15);
+/// Kontrol başarısız olursa (ağ yoksa) ne kadar sonra tekrar denensin.
+const UPDATE_RETRY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 const ID_TOGGLE: usize = 1;
 const ID_AUTOSTART: usize = 2;
@@ -773,16 +775,30 @@ fn spawn_update_check(hwnd: HWND) {
         .name("kapikulu-update".into())
         .spawn(move || {
             std::thread::sleep(UPDATE_DELAY);
-            match update::check() {
-                Ok(Some(tag)) => {
-                    if let Ok(mut g) = UPDATE_TAG.lock() {
-                        *g = Some(tag);
+            // Bilgisayar yeni açılmışken ağ çoğu zaman henüz yok. Bir kere
+            // başarılı olana kadar arada bekleyip tekrar deniyoruz.
+            for attempt in 0.. {
+                match update::check() {
+                    Ok(Some(tag)) => {
+                        if let Ok(mut g) = UPDATE_TAG.lock() {
+                            *g = Some(tag);
+                        }
+                        // SAFETY: bkz. App::start().
+                        unsafe { PostMessageW(hwnd as HWND, WM_UPDATE, 0, 0) };
+                        return;
                     }
-                    // SAFETY: bkz. App::start().
-                    unsafe { PostMessageW(hwnd as HWND, WM_UPDATE, 0, 0) };
+                    Ok(None) => {
+                        info!("güncelleme yok");
+                        return;
+                    }
+                    // Günlük her denemede dolmasın; ilk hatayı yazmak yeterli.
+                    Err(e) if attempt == 0 => warn!(
+                        "güncelleme kontrolü yapılamadı, {} dk sonra tekrar denenecek: {e:#}",
+                        UPDATE_RETRY.as_secs() / 60
+                    ),
+                    Err(e) => debug!("güncelleme kontrolü yine yapılamadı: {e:#}"),
                 }
-                Ok(None) => info!("güncelleme yok"),
-                Err(e) => warn!("güncelleme kontrolü yapılamadı: {e:#}"),
+                std::thread::sleep(UPDATE_RETRY);
             }
         });
 }

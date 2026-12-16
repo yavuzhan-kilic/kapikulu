@@ -57,6 +57,12 @@ impl DohPool {
         Ok(DohPool { tx, shared })
     }
 
+    /// Ağ değişince çağrılacak sıfırlama işlevi (bkz. `netwatch`).
+    pub fn resetter(&self) -> impl Fn() + Send + Sync + 'static {
+        let shared = Arc::clone(&self.shared);
+        move || shared.resolver.reset()
+    }
+
     /// Sorguyu kuyruğa bırakır. Kuyruk doluysa beklemeden yedek yola gider.
     pub fn submit(&self, pkt: &[u8], addr: &Address) {
         let job = Job {

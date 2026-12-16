@@ -45,8 +45,14 @@ fn enable_ansi() -> bool {
     true
 }
 
-/// Servis ve tepsi modunda konsol yok. Günlük, her açılışta sıfırlanan bir dosyaya gider.
+/// Servis ve tepsi modunda konsol yok. Günlük bir dosyaya gidiyor. Her açılışta
+/// yeni dosya başlıyor ama bir öncekini `.old.log` olarak saklıyoruz: sorun
+/// açılışta çıkıp kullanıcı programı yeniden başlatınca ilgili kayıt
+/// kaybolmasın.
 pub fn init_file(path: &Path, verbose: bool) -> std::io::Result<()> {
+    if path.exists() {
+        let _ = std::fs::rename(path, path.with_extension("old.log"));
+    }
     let f = File::create(path)?;
     let _ = tracing_subscriber::fmt()
         .with_max_level(level(verbose))

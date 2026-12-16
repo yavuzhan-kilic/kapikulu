@@ -5,13 +5,14 @@ pub mod filter;
 pub mod windivert;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use anyhow::{Context, Result, bail};
 use tracing::{debug, info, warn};
 
 use crate::blacklist::Blacklist;
 use crate::config::Config;
+use crate::netwatch::NetWatch;
 use crate::techniques::{Pipeline, Verdict};
 use doh_pool::DohPool;
 use windivert::{Address, Divert, RecvError};
@@ -42,6 +43,11 @@ pub struct Engine {
     stopping: Arc<AtomicBool>,
     pipeline: Pipeline,
     doh: Option<DohPool>,
+    /// Görülen paket sayısı. Ağ değişince günlüğe yazılıyor: motor paket
+    /// almıyorsa bu sayı artmaz, sorunun nerede olduğunu buradan anlıyoruz.
+    seen: Arc<AtomicU64>,
+    /// Ağ değişince DNS tarafını sıfırlıyor; motorla birlikte duruyor.
+    _netwatch: Option<NetWatch>,
 }
 
 fn load_blacklist(cfg: &Config) -> Result<Option<Blacklist>> {
@@ -78,7 +84,8 @@ impl Engine {
         let blacklist = load_blacklist(&cfg)?;
         let divert = open(&cfg)?;
         info!("etkin teknikler: {}", cfg.summary());
-        if cfg.dns_v4.is_some() || cfg.dns_v6.is_some() {
+        let touches_dns = cfg.doh || cfg.dns_v4.is_some() || cfg.dns_v6.is_some();
+        if touches_dns {
             // Yönlendirme başlamadan önce önbellekteki DNS cevaplarını (ISS'nin sahte
             // cevapları dahil) atıyoruz. Yoksa uygulamalar engel sayfasına gitmeye devam eder.
             flush_dns_cache();
@@ -94,11 +101,33 @@ impl Engine {
         } else {
             None
         };
+        let seen = Arc::new(AtomicU64::new(0));
+        let netwatch = if touches_dns {
+            let reset_doh = doh.as_ref().map(DohPool::resetter);
+            let seen = Arc::clone(&seen);
+            let watch = NetWatch::start(move || {
+                info!(
+                    "ağ değişti (şu ana kadar {} paket); DNS önbelleği ve DoH bağlantıları sıfırlanıyor",
+                    seen.load(Ordering::Relaxed)
+                );
+                if let Some(reset) = &reset_doh {
+                    reset();
+                }
+                flush_dns_cache();
+            });
+            // İzleyemezsek de çalışmaya devam ediyoruz; sadece ağ değişince
+            // kapatıp açmak gerekebilir.
+            watch.map_err(|e| warn!("{e:#}")).ok()
+        } else {
+            None
+        };
         Ok(Engine {
             divert,
             stopping: Arc::new(AtomicBool::new(false)),
             pipeline,
             doh,
+            seen,
+            _netwatch: netwatch,
         })
     }
 
@@ -120,7 +149,7 @@ impl Engine {
     pub fn run(self) -> Result<()> {
         let mut buf = vec![0u8; MAX_PACKET];
         let mut addr = Address::default();
-        let (mut seen, mut changed, mut dropped) = (0u64, 0u64, 0u64);
+        let (mut changed, mut dropped) = (0u64, 0u64);
         info!("çalışıyor. Durdurmak için Ctrl+C.");
         let result = loop {
             let n = match self.divert.recv(&mut buf, &mut addr) {
@@ -139,7 +168,7 @@ impl Engine {
                     ));
                 }
             };
-            seen += 1;
+            self.seen.fetch_add(1, Ordering::Relaxed);
             let pkt = &buf[..n];
             match self.pipeline.process(pkt, addr.outbound()) {
                 Verdict::Pass => self.send(pkt, &addr),
@@ -158,6 +187,7 @@ impl Engine {
                 }
             }
         };
+        let seen = self.seen.load(Ordering::Relaxed);
         info!("durdu. paket: {seen}, değiştirilen: {changed}, düşürülen: {dropped}");
         result
     }

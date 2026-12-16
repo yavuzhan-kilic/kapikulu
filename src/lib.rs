@@ -12,6 +12,7 @@ pub mod doh;
 pub mod icon_art;
 pub mod install;
 pub mod logging;
+pub mod netwatch;
 pub mod parse;
 pub mod service;
 pub mod settings;

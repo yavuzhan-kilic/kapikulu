@@ -138,8 +138,11 @@ olabilir; sürükleyip görev çubuğuna bırakabilirsiniz.
   `kapikulu.exe` ile aynı seçenekleri verebilirsiniz. Bir kısayolun "Hedef" alanına yazabilirsiniz, örneğin:
   `kapikulu-tray.exe -9 -v`. Bu durumda menüdeki **Ayar** ve **Bağlantımı test et** kapalı olur.
   "Windows ile başlat" açılırken o anki seçenekler kaydedilir.
-- Açılıştan 15 saniye sonra `api.github.com`'a bir istek atıp yeni sürüm olup olmadığına bakar. Yeni sürüm varsa
-  bildirim gösterir; kendiliğinden bir şey indirmez veya kurmaz.
+- Açılıştan 15 saniye sonra `api.github.com`'a bir istek atıp yeni sürüm olup olmadığına bakar (ağ yoksa
+  5 dakikada bir tekrar dener). Yeni sürüm varsa bildirim gösterir; kendiliğinden bir şey indirmez veya kurmaz.
+- Wi-Fi'ye bağlanınca, ethernet takılıp çıkarılınca DNS önbelleğini ve DoH bağlantılarını kendiliğinden yeniler.
+  Kapıkulu ağdan önce başladığında (bilgisayar yeni açılmışken) internetin gelmemesi sorununu bu çözer.
+- Günlük her açılışta yeniden başlar; bir önceki oturumunki `kapikulu-tray.old.log` olarak saklanır.
 - Başlarken Windows DNS önbelleğini temizler (`ipconfig /flushdns`). Önbellekte kalan ISS'nin sahte DNS cevapları
   yüzünden uygulamalar engel sayfasına gitmez.
 - Aynı anda yalnızca bir tepsi uygulaması çalışır. Tepsi uygulamasını **servisle veya `kapikulu.exe` ile birlikte
