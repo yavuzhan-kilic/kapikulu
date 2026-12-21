@@ -40,9 +40,12 @@ fn enable_ansi() -> bool {
     }
 }
 
+/// Terminale yazıyorsak renkli; systemd günlüğüne (journald) ya da dosyaya
+/// yönlendirilmişse renk kodları çöp olarak görünmesin.
 #[cfg(not(windows))]
 fn enable_ansi() -> bool {
-    true
+    use std::io::IsTerminal;
+    std::io::stderr().is_terminal()
 }
 
 /// Servis ve tepsi modunda konsol yok. Günlük bir dosyaya gidiyor. Her açılışta

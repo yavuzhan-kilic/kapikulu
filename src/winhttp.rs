@@ -9,9 +9,10 @@ use anyhow::{Result, bail};
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_FLAG_SECURE,
-    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect,
-    WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders,
-    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
+    WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, WINHTTP_PROTOCOL_FLAG_HTTP2, WINHTTP_QUERY_FLAG_NUMBER,
+    WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
+    WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
+    WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
 };
 
 /// WinHTTP tutamacı; düşünce kapanıyor.
@@ -86,6 +87,20 @@ impl Client {
             },
             "WinHttpOpen",
         )?;
+        // HTTP/2'yi aç. Asıl amaç TLS el sıkışmasında ALPN göndermek: bazı
+        // ağların güvenlik duvarları ALPN'siz TLS bağlantılarını
+        // kesiyor (curl'ün geçip WinHTTP'nin 12030 ile kesildiği görüldü).
+        // Eski Windows'ta desteklenmiyorsa sorun değil, HTTP/1.1 kullanılır.
+        let h2 = WINHTTP_PROTOCOL_FLAG_HTTP2;
+        // SAFETY: geçerli oturum, değer ve boyutu doğru.
+        unsafe {
+            WinHttpSetOption(
+                session.0,
+                WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL,
+                (&raw const h2).cast(),
+                size_of::<u32>() as u32,
+            )
+        };
         let ms = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
         // SAFETY: geçerli oturum tutamacı.
         ok(

@@ -6,7 +6,8 @@
 //! kimliği) anahtarıyla, zaman aşımlı bir tabloda tutuyoruz.
 
 use std::net::{IpAddr, SocketAddr, SocketAddrV4, SocketAddrV6};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use crate::conntrack::ConnTrack;
 use crate::parse::{IpVersion, Packet, checksum, ip, udp};
@@ -25,6 +26,70 @@ pub struct DnsRedirect {
     v4: Option<SocketAddr>,
     v6: Option<SocketAddr>,
     track: ConnTrack<Key, SocketAddr>,
+    health: Mutex<Health>,
+}
+
+/// Bu kadar sorgu art arda cevapsız kalırsa...
+const DEAD_AFTER_QUERIES: u32 = 3;
+/// ...ve ilki en az bu kadar önce gönderildiyse yedek sunucu ölü sayılıyor.
+const DEAD_AFTER: Duration = Duration::from_secs(3);
+/// Ölü sayılan sunucu bu süre sonra yeniden deneniyor.
+const RETRY_AFTER: Duration = Duration::from_secs(60);
+
+/// Yönlendirdiğimiz sunucu cevap veriyor mu?
+///
+/// Bazı ağlar dışarıdaki DNS sunucularını engelliyor. O zaman
+/// yönlendirdiğimiz her sorgu cevapsız kalıyor ve hiçbir ad çözülmüyor: Kapıkulu
+/// açıkken internet tamamen gidiyor. Bunu cevapları sayarak anlıyoruz; sunucu
+/// ölüyse sorgulara dokunmuyoruz, ağın kendi DNS'ine gidiyorlar. Engelli
+/// sitelerin adı yanlış çözülebilir ama en azından internet çalışır.
+#[derive(Debug, Default)]
+struct Health {
+    /// Son cevaptan beri gönderilen sorgu sayısı.
+    unanswered: u32,
+    /// Bunların ilkinin zamanı.
+    since: Option<Instant>,
+    /// Ölü sayıldıysa ne zamana kadar.
+    dead_until: Option<Instant>,
+}
+
+impl Health {
+    /// Sunucu şu an kullanılabilir mi? Ölü olduğuna burada karar veriliyor.
+    fn alive(&mut self, now: Instant) -> bool {
+        if let Some(t) = self.dead_until {
+            if now < t {
+                return false;
+            }
+            self.dead_until = None;
+            tracing::info!("yedek DNS sunucusu yeniden deneniyor");
+        }
+        if self.unanswered >= DEAD_AFTER_QUERIES
+            && self
+                .since
+                .is_some_and(|s| now.duration_since(s) >= DEAD_AFTER)
+        {
+            tracing::warn!(
+                "yedek DNS sunucusu cevap vermiyor (ağ engelliyor olabilir); {} sn boyunca \
+                 sorgular ağın kendi DNS'ine bırakılıyor",
+                RETRY_AFTER.as_secs()
+            );
+            *self = Health {
+                dead_until: Some(now + RETRY_AFTER),
+                ..Health::default()
+            };
+            return false;
+        }
+        true
+    }
+
+    fn sent(&mut self, now: Instant) {
+        self.since.get_or_insert(now);
+        self.unanswered += 1;
+    }
+
+    fn answered(&mut self) {
+        *self = Health::default();
+    }
 }
 
 /// Giden DNS sorgusu için yapılacak iş.
@@ -66,7 +131,17 @@ impl DnsRedirect {
             v4: v4.map(SocketAddr::V4),
             v6: v6.map(SocketAddr::V6),
             track: ConnTrack::new(Duration::from_secs(30), 65_536),
+            health: Mutex::new(Health::default()),
         }
+    }
+
+    fn health(&self) -> std::sync::MutexGuard<'_, Health> {
+        self.health.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Ağ değişti: yeni ağda sunucuya ulaşılabilir olabilir, baştan başla.
+    pub fn reset_health(&self) {
+        self.health().answered();
     }
 
     fn target(&self, v: IpVersion) -> Option<SocketAddr> {
@@ -77,8 +152,13 @@ impl DnsRedirect {
     }
 
     /// Giden DNS sorgusunu yönlendirir. Yönlendirilemeyecek bir sorguysa
-    /// düşürülmesini ister, ilgilenmediğimiz bir paketse `None` döner.
+    /// düşürülmesini ister. İlgilenmediğimiz bir paketse ya da yedek sunucu
+    /// cevap vermiyorsa `None` döner: sorgu olduğu gibi gitsin.
     pub fn outbound(&self, buf: &[u8], pkt: &Packet) -> Option<DnsAction> {
+        self.outbound_at(buf, pkt, Instant::now())
+    }
+
+    fn outbound_at(&self, buf: &[u8], pkt: &Packet, now: Instant) -> Option<DnsAction> {
         let u = pkt.udp()?;
         if u.dst_port != DNS_PORT {
             return None;
@@ -88,6 +168,9 @@ impl DnsRedirect {
             return None; // zaten hedefe gidiyor
         }
         let id = txid(pkt.payload(buf))?;
+        if !self.health().alive(now) {
+            return None;
+        }
         if !routable_from(pkt.ip.src, target.ip()) {
             // Mesela telefonun hotspot'u DNS sunucusu olarak fe80:: ile başlayan
             // yerel bir adres veriyor; Windows sorguyu da yerel adresinden
@@ -112,6 +195,7 @@ impl DnsRedirect {
             },
             SocketAddr::new(pkt.ip.dst, u.dst_port),
         );
+        self.health().sent(now);
         Some(DnsAction::Redirect(out))
     }
 
@@ -128,6 +212,7 @@ impl DnsRedirect {
             client_port: u.dst_port,
             txid: id,
         })?;
+        self.health().answered();
         let mut out = buf.get(..pkt.ip.total_len)?.to_vec();
         if !(ip::set_src(&mut out, orig.ip())
             && udp::set_src_port(&mut out, u.offset, orig.port())
@@ -226,6 +311,54 @@ mod tests {
         assert_eq!(rp6.udp().unwrap().dst_port, 4000);
         assert_eq!(rp6.payload(&r6), &ans[..]);
         assert!(checksum::verify(&r6));
+    }
+
+    #[test]
+    fn unanswered_server_is_bypassed_then_retried() {
+        let d = DnsRedirect::new(Some("77.88.8.8:1253".parse().unwrap()), None);
+        let q = testutil::ipv4_udp([10, 37, 103, 161], [194, 27, 18, 21], 5000, 53, &query(7));
+        let p = Packet::parse(&q).unwrap();
+        let t0 = Instant::now();
+        let redirected = |t| matches!(d.outbound_at(&q, &p, t), Some(DnsAction::Redirect(_)));
+
+        // Cevapsız 3 sorgu ama henüz 3 saniye geçmedi: hâlâ yönlendiriliyor.
+        for i in 0..3 {
+            assert!(redirected(t0 + Duration::from_millis(i * 100)));
+        }
+        assert!(redirected(t0 + Duration::from_secs(1)));
+        // İlk sorgudan 3 sn sonra hâlâ cevap yok: sunucu ölü, sorgular ağın DNS'ine.
+        assert_eq!(d.outbound_at(&q, &p, t0 + Duration::from_secs(3)), None);
+        assert_eq!(d.outbound_at(&q, &p, t0 + Duration::from_secs(50)), None);
+        // 60 sn sonra yeniden deneniyor.
+        assert!(redirected(t0 + Duration::from_secs(64)));
+
+        // Ağ değişince hemen yeniden deneniyor.
+        for i in 0..4 {
+            d.outbound_at(&q, &p, t0 + Duration::from_secs(70 + i));
+        }
+        assert_eq!(d.outbound_at(&q, &p, t0 + Duration::from_secs(75)), None);
+        d.reset_health();
+        assert!(redirected(t0 + Duration::from_secs(76)));
+    }
+
+    #[test]
+    fn answers_keep_server_alive() {
+        let d = DnsRedirect::new(Some("77.88.8.8:1253".parse().unwrap()), None);
+        let t0 = Instant::now();
+        for i in 0..10u16 {
+            let q = testutil::ipv4_udp([10, 0, 0, 2], [10, 0, 0, 1], 5000, 53, &query(i));
+            let t = t0 + Duration::from_secs(u64::from(i) * 2);
+            let p = Packet::parse(&q).unwrap();
+            assert!(
+                matches!(d.outbound_at(&q, &p, t), Some(DnsAction::Redirect(_))),
+                "{i}. sorgu yönlendirilmeliydi"
+            );
+            // Yandex cevap veriyor.
+            let mut a = query(i);
+            a[2] |= 0x80;
+            let r = testutil::ipv4_udp([77, 88, 8, 8], [10, 0, 0, 2], 1253, 5000, &a);
+            assert!(d.inbound(&r, &Packet::parse(&r).unwrap()).is_some());
+        }
     }
 
     #[test]

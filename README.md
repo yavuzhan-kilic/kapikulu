@@ -1,6 +1,6 @@
 # Kapıkulu
 
-Windows için WinDivert tabanlı, yerel çalışan bir DPI (Deep Packet Inspection) atlatma aracı.
+Windows (WinDivert) ve Linux (nftables + NFQUEUE) için yerel çalışan bir DPI (Deep Packet Inspection) atlatma aracı.
 VPN veya proxy kullanmaz. Bilgisayarınızdan çıkan ve bilgisayarınıza gelen paketleri yerinde değiştirerek
 ISS'lerin HTTP `Host` ve TLS SNI'ye bakarak yaptığı engellemeleri atlatmayı dener.
 
@@ -27,6 +27,7 @@ Bilinen DPI atlatma tekniklerini uygular. Kod sıfırdan Rust ile yazıldı.
 - [Tüm seçenekler](#tüm-seçenekler)
 - [Teknikler nasıl çalışır](#teknikler-nasıl-çalışır)
 - [Windows servisi](#windows-servisi)
+- [Linux (Ubuntu)](#linux-ubuntu)
 - [Sorun giderme](#sorun-giderme)
 - [Geliştirme](#geliştirme)
 - [Sorumluluk reddi](#sorumluluk-reddi)
@@ -238,7 +239,10 @@ bağlantıyı kesiyor.
 
 Bu değerler, Türkiye'de DPI atlatma araçlarıyla yaygın olarak kullanılan ayarlardan esinlenmiştir.
 **Çalışacağı garanti edilmez.** ISS'ler yöntemlerini değiştirir, Yandex de 1253 portunu kapatabilir.
-DoH sunucusuna 30 saniyede bir yeniden denenir; arada sorgular yedek DNS'e gider.
+DoH sunucusuna 30 saniyede bir yeniden denenir; arada sorgular yedek DNS'e gider. Yedek DNS de cevap
+vermiyorsa (bazı ağlar dış DNS'i tamamen engeller) sorgular 60 saniye boyunca ağın kendi DNS'ine
+bırakılır. Böyle bir ağda engelli sitelerin adı yanlış çözülebilir, ama internet gitmez. DoH'u tamamen kapatmak
+için `--no-doh`.
 DNS sunucusunu başka bir sunucuyla değiştirmek için `--preset turkey --dns-addr <IP> --dns-port <port>` kullanın.
 
 ## Tüm seçenekler
@@ -263,6 +267,7 @@ DNS sunucusunu başka bir sunucuyla değiştirmek için `--preset turkey --dns-a
 | `--wrong-seq` | Yanlış sequence numaralı sahte paket gönder |
 | `-q`, `--block-quic` | Giden UDP 443 (QUIC) trafiğini engelle |
 | `--doh` | DNS sorgularını HTTPS üzerinden (DoH) sor |
+| `--no-doh` | Profildeki DoH'u kapat (DoH sunucularını engelleyen ağlar için) |
 | `--dns-addr IP`, `--dns-port P` | IPv4 DNS yönlendirme (`--doh` ile birlikte verilirse DoH'un yedeği) |
 | `--dnsv6-addr IP`, `--dnsv6-port P` | IPv6 DNS yönlendirme |
 | `--preset turkey\|hafif\|guclu` | Hazır ayar (bkz. [Profiller](#profiller)) |
@@ -288,11 +293,11 @@ Not: Yardım metni Türkçedir, ancak clap'in bazı ayrıştırma hata mesajlar�
   sonuç `--max-ttl` değeriyle kırpılır. Hesaplanan TTL `--min-ttl` değerinden küçükse (sunucu çok yakınsa)
   TTL'li sahte paket gönderilmez.
 - **Pasif DPI engelleme:** Port 80/443'ten gelen RST veya `HTTP/1.x 302` paketleri şu durumlarda düşürülür:
-  1. IPv4 ID değeri `0x0000–0x000F` aralığındaysa (DPI cihazları sahte paketleri sık sık sabit/küçük ID ile basar), veya
-  2. TTL'i, aynı bağlantının SYN-ACK'indeki TTL'den 2'den fazla farklıysa (paket yoldaki bir cihazdan geliyordur).
-     IPv6'da ID olmadığı için yalnızca bu kural uygulanır.
+  1. TTL'i, aynı bağlantının SYN-ACK'indeki TTL'den 2'den fazla farklıysa (paket yoldaki bir cihazdan geliyordur).
+  2. Yalnızca 302 için: IPv4 ID değeri `0x0000–0x000F` aralığındaysa (DPI cihazları sahte yönlendirme sayfasını
+     sık sık küçük ID ile basar). RST'lerde bu kural kullanılmaz, çünkü Linux sunucular gerçek RST'leri de ID 0 ile gönderir.
 
-  Yanlış pozitif olursa gerçek bir RST düşer ve bağlantı zaman aşımıyla kapanır. Can sıkıcı olabilir ama zararsızdır.
+  Yanlış pozitif olursa gerçek bir RST düşer ve bağlantı zaman aşımıyla kapanır.
 - **DNS yönlendirme:** Giden UDP/53 sorgularının hedefi verdiğiniz sunucuya/porta çevrilir. Gelen yanıtın kaynağı
   özgün adrese geri yazılır. Eşleme (istemci adresi, port, DNS işlem kimliği) anahtarıyla, 30 saniye zaman
   aşımlı, thread-safe bir tabloda tutulur. Loopback adresleri (127.0.0.1, ::1) desteklenmez.
@@ -336,6 +341,67 @@ kapikulu.exe service uninstall
    `kapikulu.exe service uninstall`
 2. WinDivert sürücüsü, onu kullanan son program kapanınca kendini kaldırır. Hâlâ yüklü görünüyorsa:
    `sc stop WinDivert` (ve gerekirse `sc delete WinDivert`).
+
+## Linux (Ubuntu)
+
+> **Deneme aşamasında:** Linux sürümü yeni. Sorun olursa `sudo kapikulu -v` çıktısıyla bildirin.
+
+Teknikler (bölme, sahte paket, auto-TTL, pasif engelleme) Windows'takiyle aynı koddan çalışır. Farklı olan,
+paketlerin sistemden nasıl alındığı:
+
+| | Windows | Linux |
+|---|---|---|
+| Paket yakalama | WinDivert sürücüsü | nftables kuralları (`inet kapikulu` tablosu) paketleri NFQUEUE 200 ile Kapıkulu'ya yollar |
+| Değiştirilen paketleri gönderme | WinDivert | Asıl paket düşürülür, parçalar raw socket ile gönderilir. Bu paketler işaretlidir (`mark 0x20000000`), tekrar yakalanmaz |
+| QUIC engeli | Paket döngüsünde | Doğrudan nftables: `udp dport 443 drop` |
+| DNS yönlendirme (Yandex 1253) | Paket döngüsünde | nftables `dnat` kuralı (127.0.0.53'teki yerel resolved'a dokunmaz) |
+| Şifreli DNS (`--doh`) | DNS over HTTPS (enjeksiyon) | systemd-resolved'a DNS over TLS ayarı (`/run/systemd/resolved.conf.d/kapikulu.conf`) |
+| Açılışta başlatma | Görev Zamanlayıcı / Windows servisi | systemd servisi |
+
+Kapıkulu kapanınca nftables tablosu ve resolved ayarı silinir. Beklenmedik şekilde ölse bile kurallarda
+`bypass` olduğu için paketler takılmaz; resolved ayarı `/run` altında olduğu için yeniden başlatınca kendiliğinden gider.
+
+### Kurulum
+
+Gereken: Ubuntu 22.04 veya üstü (ya da nftables ve systemd olan başka bir dağıtım).
+
+```bash
+# Rust yoksa
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+
+git clone https://github.com/yavuzhan-kilic/kapikulu
+cd kapikulu
+
+# .deb paketi oluştur ve kur (exe /usr/bin/kapikulu olur)
+cargo install cargo-deb
+cargo deb
+sudo apt install ./target/debian/kapikulu_*.deb
+```
+
+### Kullanım
+
+```bash
+# Önce kuralları görmek isterseniz (sudo ile nft'ye doğrulatır)
+sudo kapikulu --print-filter
+
+# Çalıştır (Ctrl+C ile durur)
+sudo kapikulu
+sudo kapikulu --preset hafif -v
+
+# Açılışta otomatik başlasın
+sudo kapikulu service install --preset turkey
+journalctl -u kapikulu -f      # günlük
+sudo kapikulu service stop
+sudo kapikulu service start
+sudo kapikulu service uninstall
+```
+
+- Servis yalnızca root'a ait ve başkalarının yazamadığı bir konumdaki exe ile kurulabilir (`.deb` ile kurulan
+  `/usr/bin/kapikulu` uygundur). Servis root olarak çalıştığı için bu bir güvenlik önlemidir.
+- `.deb` kaldırılırken servis de kaldırılır: `sudo apt remove kapikulu`.
+- Elle temizlik gerekirse: `sudo nft delete table inet kapikulu`,
+  `sudo rm /run/systemd/resolved.conf.d/kapikulu.conf && sudo systemctl restart systemd-resolved`.
+- UFW gibi güvenlik duvarları ayrı tablolarda çalıştığı için Kapıkulu'nun tablosuyla çakışmaz.
 
 ## Sorun giderme
 

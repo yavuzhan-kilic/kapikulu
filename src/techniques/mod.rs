@@ -484,11 +484,28 @@ mod tests {
             passive: true,
             ..cfg()
         };
+        use crate::parse::ip::{IpVersion, set_ttl};
         let p = Pipeline::new(c, None);
+        // Sunucunun SYN-ACK'i TTL 52 ile geliyor.
+        let mut synack = testutil::ipv4_tcp(
+            [1, 2, 3, 4],
+            [10, 0, 0, 2],
+            443,
+            50000,
+            1,
+            tcp::SYN | tcp::ACK,
+            b"",
+        );
+        set_ttl(&mut synack, IpVersion::V4, 52);
+        assert_eq!(p.process(&synack, false), Verdict::Pass);
+        // Sunucunun kendi RST'si (ID 0, aynı TTL): geçmeli.
         let mut rst = testutil::ipv4_tcp([1, 2, 3, 4], [10, 0, 0, 2], 443, 50000, 1, tcp::RST, b"");
         rst[4] = 0;
         rst[5] = 0;
-        checksum::recompute(&mut rst);
+        set_ttl(&mut rst, IpVersion::V4, 52);
+        assert_eq!(p.process(&rst, false), Verdict::Pass);
+        // Yoldaki bir cihazın bastığı RST (TTL farklı): düşmeli.
+        set_ttl(&mut rst, IpVersion::V4, 61);
         assert_eq!(p.process(&rst, false), Verdict::Drop);
         // Giden yönde dokunulmaz
         assert_eq!(p.process(&rst, true), Verdict::Pass);

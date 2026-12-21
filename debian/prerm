@@ -1,0 +1,12 @@
+#!/bin/sh
+# Paket kaldırılırken servis kuruluysa önce onu kaldır; yoksa systemd var
+# olmayan bir programı başlatmaya çalışır.
+set -e
+case "$1" in
+    remove|purge)
+        if [ -f /etc/systemd/system/kapikulu.service ]; then
+            /usr/bin/kapikulu service uninstall || true
+        fi
+        ;;
+esac
+exit 0

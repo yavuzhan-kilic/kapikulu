@@ -6,17 +6,19 @@
 //!
 //! Kurallar (sadece uzak port 80/443'ten gelen RST ve 302 paketlerine bakıyoruz):
 //!
-//! 1. **IPv4 ID ≤ 0x000F**: Gerçek işletim sistemleri IP ID'yi rastgele ya da
-//!    sayaçla üretiyor. Birçok DPI cihazı ise sahte paketleri 0 ya da çok küçük
-//!    bir ID ile basıyor. Böyle bir RST/302 gelirse düşürüyoruz.
-//! 2. **TTL tutarsızlığı**: Bağlantının SYN-ACK'inde gördüğümüz TTL biliniyorsa
-//!    ve RST/302'nin TTL'i bundan `TTL_TOLERANCE`'tan fazla farklıysa, paket
-//!    sunucudan değil yoldaki bir cihazdan geliyor demektir. IPv6'da ID alanı
-//!    olmadığı için orada sadece bu kural işliyor.
+//! 1. **TTL tutarsızlığı** (RST ve 302): Bağlantının SYN-ACK'inde gördüğümüz
+//!    TTL biliniyorsa ve paketin TTL'i bundan `TTL_TOLERANCE`'tan fazla
+//!    farklıysa, paket sunucudan değil yoldaki bir cihazdan geliyor demektir.
+//! 2. **IPv4 ID ≤ 0x000F** (sadece 302): Birçok DPI cihazı sahte yönlendirme
+//!    sayfasını 0 ya da çok küçük bir ID ile basıyor. Gerçek bir sunucunun 80.
+//!    porttan bağlantı ortasında böyle bir 302 göndermesi çok nadir.
 //!
-//! **Yanlış alarm riski:** Gerçek bir RST'nin ID'si nadiren de olsa 0–15 olabilir
-//! ya da yol bağlantının ortasında değişip TTL kayabilir. O zaman bağlantı RST
-//! yerine zaman aşımıyla kapanır, büyük bir zararı yok.
+//! RST'lerde ID kuralını kullanmıyoruz: Linux sunucular RST'yi zaten ID 0 ile
+//! gönderiyor. Eskiden bu kural gerçek RST'leri de düşürüyordu ve bağlantılar
+//! kapanmak yerine zaman aşımına kadar askıda kalıyordu.
+//!
+//! **Yanlış alarm riski:** Yol bağlantının ortasında değişip TTL kayarsa gerçek
+//! bir RST düşebilir. O zaman bağlantı zaman aşımıyla kapanır.
 
 use crate::parse::{Packet, http, tcp};
 
@@ -36,12 +38,8 @@ pub fn check(pkt: &Packet, payload: &[u8], synack_ttl: Option<u8>) -> Option<&'s
     if !is_rst && !is_302 {
         return None;
     }
-    if pkt.ip.id.is_some_and(|id| id <= SUSPICIOUS_MAX_ID) {
-        return Some(if is_rst {
-            "RST, IP ID ≤ 0xF"
-        } else {
-            "302, IP ID ≤ 0xF"
-        });
+    if is_302 && pkt.ip.id.is_some_and(|id| id <= SUSPICIOUS_MAX_ID) {
+        return Some("302, IP ID ≤ 0xF");
     }
     if let Some(exp) = synack_ttl
         && pkt.ip.ttl.abs_diff(exp) > TTL_TOLERANCE
@@ -72,10 +70,11 @@ mod tests {
     }
 
     #[test]
-    fn rst_with_small_id_dropped() {
-        let p = with_id(
+    fn real_rst_with_zero_id_kept() {
+        // Linux sunucuların gerçek RST'si: ID 0, TTL SYN-ACK'le aynı. Düşürülmemeli.
+        let mut p = with_id(
             testutil::ipv4_tcp(
-                [1, 2, 3, 4],
+                [160, 79, 104, 10],
                 [10, 0, 0, 2],
                 443,
                 5000,
@@ -85,9 +84,11 @@ mod tests {
             ),
             0,
         );
-        assert!(chk(&p, None).is_some());
-        let p = with_id(p, 0x4a21);
+        ip::set_ttl(&mut p, ip::IpVersion::V4, 52);
         assert!(chk(&p, None).is_none());
+        assert!(chk(&p, Some(52)).is_none());
+        // Aynı RST yoldaki bir cihazdan geldiyse (TTL farklı) düşer.
+        assert_eq!(chk(&p, Some(45)), Some("RST, TTL tutarsız"));
     }
 
     #[test]

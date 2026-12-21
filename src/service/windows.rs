@@ -6,7 +6,7 @@
 //! başlatılıyor. Günlük exe'nin yanındaki `kapikulu.log` dosyasında.
 
 use std::ffi::{OsStr, OsString};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -23,6 +23,7 @@ use windows_service::service_control_handler::{self, ServiceControlHandlerResult
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 use windows_service::{define_windows_service, service_dispatcher};
 
+use super::install_args;
 use crate::capture::{self, Engine, ShutdownHandle};
 use crate::config::{Cli, Command, Config, RunOpts, ServiceAction};
 use crate::logging;
@@ -47,43 +48,6 @@ pub fn handle(action: ServiceAction) -> Result<()> {
         ServiceAction::Stop => stop(),
         ServiceAction::Run { .. } => unreachable!(),
     }
-}
-
-/// `service install`'dan sonra gelen ham argümanlar. Servis System32'de
-/// çalıştığı için `--blacklist` yollarını mutlak yola çeviriyoruz.
-fn install_args(raw: &[OsString]) -> Result<Vec<OsString>> {
-    let pos = raw
-        .iter()
-        .position(|a| a == "install")
-        .context("argümanlarda 'install' bulunamadı")?;
-    let mut out = Vec::new();
-    let mut it = raw[pos + 1..].iter();
-    while let Some(a) = it.next() {
-        let s = a.to_string_lossy();
-        if s == "--blacklist" {
-            out.push(a.clone());
-            if let Some(p) = it.next() {
-                out.push(absolute(Path::new(p))?.into_os_string());
-            }
-        } else if let Some(p) = s.strip_prefix("--blacklist=") {
-            let mut v = OsString::from("--blacklist=");
-            v.push(absolute(Path::new(p))?);
-            out.push(v);
-        } else {
-            out.push(a.clone());
-        }
-    }
-    Ok(out)
-}
-
-fn absolute(p: &Path) -> Result<PathBuf> {
-    std::fs::canonicalize(p)
-        .with_context(|| format!("kara liste dosyası bulunamadı: {}", p.display()))
-        .map(|p| {
-            // canonicalize "\\?\C:\..." gibi bir yol döndürüyor, servis için o öneki atıyoruz.
-            let s = p.to_string_lossy();
-            PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s).to_owned())
-        })
 }
 
 fn install(opts: &RunOpts) -> Result<()> {
@@ -319,44 +283,4 @@ fn run_service() -> Result<()> {
     }
     handle.set_service_status(status(ServiceState::Stopped, code))?;
     result
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn install_args_pass_through() {
-        let raw: Vec<OsString> = [
-            "kapikulu.exe",
-            "service",
-            "install",
-            "--preset",
-            "turkey",
-            "-v",
-        ]
-        .iter()
-        .map(OsString::from)
-        .collect();
-        assert_eq!(
-            install_args(&raw).unwrap(),
-            ["--preset", "turkey", "-v"].map(OsString::from)
-        );
-    }
-
-    #[test]
-    fn blacklist_made_absolute() {
-        let raw: Vec<OsString> = ["k", "service", "install", "--blacklist", "Cargo.toml"]
-            .iter()
-            .map(OsString::from)
-            .collect();
-        let a = install_args(&raw).unwrap();
-        let p = PathBuf::from(&a[1]);
-        assert!(p.is_absolute() && p.ends_with("Cargo.toml"), "{p:?}");
-        let raw: Vec<OsString> = ["k", "service", "install", "--blacklist=yok.txt"]
-            .iter()
-            .map(OsString::from)
-            .collect();
-        assert!(install_args(&raw).is_err());
-    }
 }

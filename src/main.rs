@@ -29,9 +29,12 @@ fn run_foreground(opts: &RunOpts) -> Result<()> {
         return capture::print_filter(&cfg);
     }
     if !capture::is_elevated() {
-        bail!(
-            "yönetici yetkisi gerekli. Komut istemini 'Yönetici olarak çalıştır' ile açıp tekrar deneyin."
-        );
+        if cfg!(windows) {
+            bail!(
+                "yönetici yetkisi gerekli. Komut istemini 'Yönetici olarak çalıştır' ile açıp tekrar deneyin."
+            );
+        }
+        bail!("root yetkisi gerekli: sudo kapikulu ...");
     }
     let engine = Engine::new(cfg)?;
     engine.install_ctrlc_handler()?;

@@ -1,4 +1,5 @@
-//! Açık olan özelliklere göre WinDivert filtresini oluşturur. Sadece gereken
+//! Açık olan özelliklere göre WinDivert filtresini oluşturur (Windows; Linux'taki
+//! karşılığı `netfilter`). Sadece gereken
 //! trafik yakalanıyor, gerisi çekirdekte kalıyor ve hiç kopyalanmıyor.
 
 use crate::config::Config;
@@ -161,9 +162,10 @@ mod tests {
     /// izni gerekmez ama DLL'in PATH'te olması lazım:
     /// `$env:PATH="$PWD\target\release;$env:PATH"; cargo test -- --ignored`
     #[test]
+    #[cfg(windows)]
     #[ignore = "WinDivert.dll gerektirir"]
     fn windivert_accepts_all_filters() {
-        use crate::capture::windivert::compile_filter;
+        use crate::capture::windows::windivert::compile_filter;
         let mut cfgs: Vec<(String, Config)> = (1..=9)
             .map(|n| (format!("-{n}"), Profile::Legacy(n).config()))
             .collect();

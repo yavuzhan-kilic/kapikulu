@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Ubuntu (test + .deb)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: Biçim
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets --no-default-features -- -D warnings
+      - name: Testler
+        run: cargo test --no-default-features
+      - name: .deb paketi
+        run: |
+          cargo install cargo-deb --locked
+          cargo deb
+      - name: Kuralları nft ile doğrula
+        run: |
+          sudo apt-get install -y nftables
+          sudo ./target/release/kapikulu --print-filter
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kapikulu-deb
+          path: target/debian/*.deb
+
+  windows:
+    name: Windows (test)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Clippy
+        run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: Testler
+        run: cargo test --all-features

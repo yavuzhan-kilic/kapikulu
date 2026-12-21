@@ -22,7 +22,7 @@ Ayrıntılar ve sorun giderme için README.md dosyasına bakın.";
 #[command(
     name = "kapikulu",
     version,
-    about = "Kapıkulu — Windows için WinDivert tabanlı DPI atlatma aracı",
+    about = "Kapıkulu — yerel çalışan DPI atlatma aracı (Windows ve Linux)",
     override_usage = "kapikulu [SEÇENEKLER]\n           kapikulu service <KOMUT>",
     help_template = HELP_TEMPLATE,
     after_help = AFTER_HELP,
@@ -51,7 +51,7 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    /// Windows servisi olarak kurma/kaldırma/başlatma/durdurma
+    /// Servis olarak kurma/kaldırma/başlatma/durdurma (Windows servisi ya da systemd)
     #[command(
         help_template = HELP_TEMPLATE,
         subcommand_help_heading = "Komutlar",
@@ -328,10 +328,20 @@ pub struct RunOpts {
     #[arg(
         long,
         help_heading = "DNS yönlendirme",
-        help = "DNS sorgularını şifreli sor (DNS over HTTPS: 1.1.1.1, olmazsa 8.8.8.8). \
-                İkisine de ulaşılamazsa --dns-addr/--dnsv6-addr ile verilen sunucuya yönlendirir"
+        help = "DNS sorgularını şifreli sor (1.1.1.1, olmazsa 8.8.8.8; Windows'ta DNS over HTTPS, \
+                Linux'ta systemd-resolved ile DNS over TLS). Ulaşılamazsa --dns-addr/--dnsv6-addr \
+                ile verilen sunucuya yönlendirir"
     )]
     pub doh: bool,
+    /// Profildeki şifreli DNS'i kapatır. Teknik sayılmıyor: tek başına
+    /// verilirse varsayılan profil DoH'suz çalışıyor.
+    #[arg(
+        long,
+        conflicts_with = "doh",
+        help_heading = "DNS yönlendirme",
+        help = "Profildeki şifreli DNS'i kapat (DoH sunucularını engelleyen ağlar için)"
+    )]
+    pub no_doh: bool,
     #[arg(
         long,
         value_name = "IPv4",
@@ -383,7 +393,7 @@ pub struct RunOpts {
     #[arg(
         long,
         help_heading = "Genel",
-        help = "Oluşturulan WinDivert filtresini yazdır, doğrula ve çık"
+        help = "Oluşturulan filtreyi (Windows: WinDivert, Linux: nftables) yazdır, doğrula ve çık"
     )]
     pub print_filter: bool,
 }
@@ -592,7 +602,7 @@ impl Config {
         c.wrong_chksum |= o.wrong_chksum;
         c.wrong_seq |= o.wrong_seq;
         c.block_quic |= o.block_quic;
-        c.doh |= o.doh;
+        c.doh = (c.doh || o.doh) && !o.no_doh;
         if let Some(a) = o.dns_addr {
             c.dns_v4 = Some(SocketAddrV4::new(a, o.dns_port.unwrap_or(53)));
         }
@@ -719,6 +729,22 @@ mod tests {
         let cli = parse(&["-v", "--blacklist", "x.txt"]).unwrap();
         let c = Config::from_opts(&cli.opts).unwrap();
         assert!(c.block_quic && c.dns_v4.is_some() && c.verbose && c.blacklist.len() == 1);
+    }
+
+    #[test]
+    fn no_doh_turns_off_profile_doh() {
+        // Tek başına: varsayılan profil, DoH'suz.
+        let c = Config::from_opts(&parse(&["--no-doh"]).unwrap().opts).unwrap();
+        let expected = Config {
+            doh: false,
+            ..Profile::DEFAULT.config()
+        };
+        assert_eq!(c, expected);
+        // Profille birlikte, yedek DNS yönlendirmesi kalıyor.
+        let c =
+            Config::from_opts(&parse(&["--preset", "guclu", "--no-doh"]).unwrap().opts).unwrap();
+        assert!(!c.doh && c.wrong_seq && c.dns_v4.is_some());
+        assert!(parse(&["--doh", "--no-doh"]).is_err());
     }
 
     #[test]

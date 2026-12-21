@@ -110,21 +110,28 @@ fn handle(shared: &Shared, job: &Job) {
     }
 }
 
-/// DoH olmadı: yedek sunucu verilmişse sorguyu oraya yönlendirip gönderiyoruz.
-/// Cevabı paket döngüsü her zamanki gibi geri çeviriyor. Yedek yoksa sorgu
-/// cevapsız kalıyor, uygulama birazdan tekrar soruyor.
+/// DoH olmadı. Yedek sunucu verilmişse ve cevap veriyorsa sorguyu oraya
+/// yönlendiriyoruz; cevabı paket döngüsü her zamanki gibi geri çeviriyor.
+/// Yedek yoksa ya da o da cevap vermiyorsa (bazı ağlar dış
+/// DNS'i tamamen engelliyor) sorguyu olduğu gibi ağın kendi DNS'ine
+/// bırakıyoruz. Engelli sitelerin adı yanlış çözülebilir, ama sorguyu
+/// düşürseydik hiçbir ad çözülmez, internet tamamen giderdi.
 fn fallback(shared: &Shared, job: &Job) {
-    let Some(redirect) = &shared.fallback else {
-        return;
-    };
     let Some(pkt) = Packet::parse(&job.pkt) else {
         return;
     };
-    if let Some(DnsAction::Redirect(out)) = redirect.outbound(&job.pkt, &pkt) {
-        let mut a = job.addr;
-        a.mark_checksums_valid();
-        if let Err(code) = shared.divert.send(&out, &a) {
-            debug!("dns: yönlendirilen sorgu gönderilemedi (hata kodu {code})");
-        }
+    let action = shared
+        .fallback
+        .as_ref()
+        .and_then(|r| r.outbound(&job.pkt, &pkt));
+    let out = match action {
+        Some(DnsAction::Redirect(out)) => out,
+        Some(DnsAction::Drop) => return,
+        None => job.pkt.clone(),
+    };
+    let mut a = job.addr;
+    a.mark_checksums_valid();
+    if let Err(code) = shared.divert.send(&out, &a) {
+        debug!("dns: sorgu gönderilemedi (hata kodu {code})");
     }
 }

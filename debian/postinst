@@ -1,0 +1,7 @@
+#!/bin/sh
+# Güncellemeden sonra servis çalışıyorsa yeni sürümle yeniden başlat.
+set -e
+if [ "$1" = "configure" ] && [ -f /etc/systemd/system/kapikulu.service ]; then
+    systemctl try-restart kapikulu.service || true
+fi
+exit 0

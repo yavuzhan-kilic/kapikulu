@@ -1,23 +1,35 @@
-//! Kapıkulu: WinDivert tabanlı DPI atlatma aracı.
+//! Kapıkulu: yerel çalışan DPI atlatma aracı (Windows: WinDivert, Linux: nftables + NFQUEUE).
 //!
-//! WinDivert'e bağlı olmayan her şey (`parse`, `techniques`, `dns`,
-//! `blacklist`, `config`, `capture::filter`) sürücü olmadan test edilebiliyor.
+//! Platforma bağlı olmayan her şey (`parse`, `techniques`, `dns`, `blacklist`,
+//! `config`, `capture::filter`, `capture::netfilter`, `service::systemd`)
+//! sürücü ya da root olmadan, her platformda test edilebiliyor.
 
 pub mod blacklist;
 pub mod capture;
 pub mod config;
 pub mod conntrack;
 pub mod dns;
-pub mod doh;
-pub mod icon_art;
-pub mod install;
 pub mod logging;
-pub mod netwatch;
 pub mod parse;
 pub mod service;
-pub mod settings;
-pub mod systool;
 pub mod techniques;
-#[cfg(feature = "tray")]
+
+// Sadece Windows: DoH enjeksiyonu (WinHTTP), kayıt defteri ayarları, kurulum,
+// ağ değişikliği bildirimi ve tepsi uygulaması. Linux'ta şifreli DNS'i
+// systemd-resolved, kurulumu .deb paketi, açılışta başlatmayı systemd yapıyor.
+#[cfg(windows)]
+pub mod doh;
+#[cfg(windows)]
+pub mod icon_art;
+#[cfg(windows)]
+pub mod install;
+#[cfg(windows)]
+pub mod netwatch;
+#[cfg(windows)]
+pub mod settings;
+#[cfg(windows)]
+pub mod systool;
+#[cfg(all(windows, feature = "tray"))]
 pub mod tray;
+#[cfg(windows)]
 pub mod winhttp;
