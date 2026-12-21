@@ -9,10 +9,12 @@ use anyhow::{Result, bail};
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_FLAG_SECURE,
-    WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, WINHTTP_PROTOCOL_FLAG_HTTP2, WINHTTP_QUERY_FLAG_NUMBER,
-    WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
-    WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-    WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
+    WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2, WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3,
+    WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, WINHTTP_OPTION_SECURE_PROTOCOLS,
+    WINHTTP_PROTOCOL_FLAG_HTTP2, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
+    WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
+    WinHttpSetOption, WinHttpSetTimeouts,
 };
 
 /// WinHTTP tutamacı; düşünce kapanıyor.
@@ -98,6 +100,21 @@ impl Client {
                 session.0,
                 WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL,
                 (&raw const h2).cast(),
+                size_of::<u32>() as u32,
+            )
+        };
+        // TLS 1.3'ü de aç. WinHTTP varsayılanda yalnızca 1.2'ye kadar gidiyor.
+        // TLS 1.2'de sunucu sertifikası açık gittiği için bazı ağlar DoH
+        // sunucularını sertifikadan tanıyıp kesiyor (curl --tls-max 1.2 de
+        // kesildi, 1.3 geçti). 1.3'ü bilmeyen eski Windows'ta ayar reddedilir,
+        // o zaman varsayılanla devam ediyoruz.
+        let tls = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
+        // SAFETY: geçerli oturum, değer ve boyutu doğru.
+        unsafe {
+            WinHttpSetOption(
+                session.0,
+                WINHTTP_OPTION_SECURE_PROTOCOLS,
+                (&raw const tls).cast(),
                 size_of::<u32>() as u32,
             )
         };
