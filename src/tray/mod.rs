@@ -40,14 +40,15 @@ use windows_sys::Win32::UI::Shell::{
     NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW, ShellExecuteW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, HICON, IDCANCEL, IDYES,
-    MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_SETFOREGROUND, MB_YESNO,
-    MB_YESNOCANCEL, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MFT_RADIOCHECK, MSG,
-    MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
-    SW_SHOWNORMAL, SetForegroundWindow, SetMenuDefaultItem, TPM_BOTTOMALIGN, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_DESTROY,
-    WM_ENDSESSION, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
+    AppendMenuW, ChangeWindowMessageFilterEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+    DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, HICON,
+    IDCANCEL, IDYES, KillTimer, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK,
+    MB_SETFOREGROUND, MB_YESNO, MB_YESNOCANCEL, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
+    MF_STRING, MFT_RADIOCHECK, MSG, MSGFLT_ALLOW, MessageBoxW, PostMessageW, PostQuitMessage,
+    RegisterClassW, RegisterWindowMessageW, SW_SHOWNORMAL, SetForegroundWindow, SetMenuDefaultItem,
+    SetTimer, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
+    WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_ENDSESSION, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
+    WM_TIMER, WNDCLASSW,
 };
 
 use crate::capture::{self, Engine, ShutdownHandle};
@@ -91,6 +92,12 @@ pub(crate) const MUTEX_NAME: &str = "Local\\KapikuluTray";
 
 /// Explorer yeniden başlarsa simgeyi tekrar eklemek için.
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+/// Simge eklenemezse tekrar denemek için zamanlayıcı.
+const ICON_TIMER: usize = 1;
+const ICON_RETRY_MS: u32 = 2000;
+/// 2 sn arayla 60 deneme: görev çubuğuna 2 dakika süre tanıyoruz.
+const ICON_MAX_RETRIES: u32 = 60;
+static ICON_RETRIES: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Parser, Debug)]
 #[command(
@@ -263,11 +270,32 @@ impl App {
         nid
     }
 
+    /// Simgeyi ekler. Görev çubuğu henüz hazır değilse (açılışta olabiliyor)
+    /// birkaç saniye arayla tekrar deniyoruz; TaskbarCreated'a güvenip
+    /// beklemek yetmiyor, bazen hiç gelmiyor.
     fn add_icon(&self) {
         let nid = self.notify_data();
         // SAFETY: nid tamamen dolu.
-        if unsafe { Shell_NotifyIconW(NIM_ADD, &nid) } == 0 {
-            warn!("tepsi simgesi eklenemedi");
+        let added = unsafe {
+            Shell_NotifyIconW(NIM_ADD, &nid) != 0
+                // Zaten ekliyse ADD başarısız olur ama MODIFY geçer; o da olur.
+                || Shell_NotifyIconW(NIM_MODIFY, &nid) != 0
+        };
+        if added {
+            if ICON_RETRIES.swap(0, Ordering::Relaxed) > 0 {
+                info!("tepsi simgesi eklendi");
+            }
+            return;
+        }
+        let tries = ICON_RETRIES.fetch_add(1, Ordering::Relaxed);
+        if tries == 0 {
+            warn!("tepsi simgesi eklenemedi, görev çubuğu hazır olunca tekrar denenecek");
+        }
+        if tries < ICON_MAX_RETRIES {
+            // SAFETY: kendi penceremiz; zamanlayıcı WM_TIMER olarak bize gelir.
+            unsafe { SetTimer(self.hwnd, ICON_TIMER, ICON_RETRY_MS, None) };
+        } else {
+            warn!("tepsi simgesi eklenemedi, denemekten vazgeçildi");
         }
     }
 
@@ -740,7 +768,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             unsafe { PostQuitMessage(0) };
             0
         }
+        WM_TIMER if wp == ICON_TIMER => {
+            // SAFETY: kendi zamanlayıcımız; tek seferlik kullanıyoruz.
+            unsafe { KillTimer(hwnd, ICON_TIMER) };
+            with_app(|a| a.add_icon());
+            0
+        }
         m if m != 0 && m == TASKBAR_CREATED.load(Ordering::Relaxed) => {
+            debug!("görev çubuğu yeniden oluştu, simge ekleniyor");
+            ICON_RETRIES.store(0, Ordering::Relaxed);
             with_app(|a| a.add_icon());
             0
         }
@@ -852,6 +888,16 @@ fn create_window() -> Result<HWND> {
         if hwnd.is_null() {
             bail!("pencere oluşturulamadı ({})", GetLastError());
         }
+        // Yönetici olarak çalışıyoruz; Windows (UIPI) normal yetkideki
+        // Explorer'ın yayınını varsayılan olarak bize iletmiyor. İzin
+        // vermezsek görev çubuğu geç hazırlandığında ya da Explorer yeniden
+        // başladığında simge geri gelmiyor.
+        ChangeWindowMessageFilterEx(
+            hwnd,
+            TASKBAR_CREATED.load(Ordering::Relaxed),
+            MSGFLT_ALLOW,
+            std::ptr::null_mut(),
+        );
         Ok(hwnd)
     }
 }
