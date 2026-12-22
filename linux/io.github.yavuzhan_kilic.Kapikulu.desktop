@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Kapıkulu
+Comment=Engellenen sitelere erişim (DPI atlatma)
+Exec=kapikulu-gui
+Icon=kapikulu
+Categories=Network;
+Keywords=dpi;dns;internet;engel;
+StartupNotify=true

@@ -32,6 +32,29 @@ jobs:
         run: |
           sudo apt-get install -y nftables
           sudo ./target/release/kapikulu --print-filter
+      - name: Paketi kur
+        run: |
+          sudo apt-get install -y ./target/debian/*.deb python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 \
+            adwaita-icon-theme dbus-x11 xvfb imagemagick desktop-file-utils libxml2-utils
+          desktop-file-validate linux/*.desktop
+          xmllint --noout --nonet linux/*.policy linux/*.svg
+      - name: Arayüz
+        env:
+          GSK_RENDERER: cairo
+        run: |
+          (cd linux && python3 test_ayar.py)
+          xvfb-run -a dbus-run-session kapikulu-gui --self-test
+          xvfb-run -a -s "-screen 0 600x800x24" dbus-run-session sh -c \
+            'kapikulu-gui & sleep 5; import -window root arayuz.png; kill $!'
+      - name: Dış DNS engellenince internet gitmesin
+        timeout-minutes: 6
+        run: sudo bash linux/ci-dns-testi.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: arayuz-goruntusu
+          path: arayuz.png
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: kapikulu-deb

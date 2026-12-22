@@ -356,10 +356,16 @@ paketlerin sistemden nasıl alındığı:
 | QUIC engeli | Paket döngüsünde | Doğrudan nftables: `udp dport 443 drop` |
 | DNS yönlendirme (Yandex 1253) | Paket döngüsünde | nftables `dnat` kuralı (127.0.0.53'teki yerel resolved'a dokunmaz) |
 | Şifreli DNS (`--doh`) | DNS over HTTPS (enjeksiyon) | systemd-resolved'a DNS over TLS ayarı (`/run/systemd/resolved.conf.d/kapikulu.conf`) |
+| Arayüz | Tepsi simgesi | GTK 4 penceresi (uygulama menüsünde "Kapıkulu") |
 | Açılışta başlatma | Görev Zamanlayıcı / Windows servisi | systemd servisi |
 
 Kapıkulu kapanınca nftables tablosu ve resolved ayarı silinir. Beklenmedik şekilde ölse bile kurallarda
 `bypass` olduğu için paketler takılmaz; resolved ayarı `/run` altında olduğu için yeniden başlatınca kendiliğinden gider.
+
+**DNS engelliyse:** Bazı ağlar dış DNS sunucularını tamamen engeller. Kapıkulu bu yüzden ağın kendi DNS'iyle başlar,
+şifreli DNS'i ve yönlendirmeyi yoklar, sadece cevap verenleri açar. Çalışan yol sonradan bozulursa ya da başka bir ağa
+geçilirse yeniden yoklar. Hiçbiri çalışmıyorsa ağın kendi DNS'i kullanılır: engelli sitelerin adı yanlış çözülebilir, ama
+internet gitmez.
 
 ### Kurulum
 
@@ -378,7 +384,15 @@ cargo deb
 sudo apt install ./target/debian/kapikulu_*.deb
 ```
 
-### Kullanım
+### Arayüz
+
+Uygulama menüsünden **Kapıkulu**'yu açın (ya da `kapikulu-gui`). Açma/kapama, profil, şifreli DNS, açılışta başlatma ve
+günlük tek pencerede. Pencere yönetici olarak çalışmaz; değişiklik yaparken sistem şifrenizi sorar. Pencereyi kapatmak
+Kapıkulu'yu durdurmaz, arka planda servis olarak çalışmaya devam eder.
+
+Arayüz gerekmiyorsa (ör. sunucu) `sudo apt install --no-install-recommends ./kapikulu_*.deb` ile kurun.
+
+### Komut satırı
 
 ```bash
 # Önce kuralları görmek isterseniz (sudo ile nft'ye doğrulatır)
@@ -393,6 +407,7 @@ sudo kapikulu service install --preset turkey
 journalctl -u kapikulu -f      # günlük
 sudo kapikulu service stop
 sudo kapikulu service start
+sudo kapikulu service autostart off   # açılışta başlamasın (on: başlasın)
 sudo kapikulu service uninstall
 ```
 

@@ -8,6 +8,8 @@
 //! İki taraf da aynı adları dışarı veriyor: `Engine`, `ShutdownHandle`,
 //! `is_elevated`, `flush_dns_cache`, `print_filter`.
 
+#[cfg(any(target_os = "linux", test))]
+mod dnsguard;
 pub mod filter;
 pub mod netfilter;
 

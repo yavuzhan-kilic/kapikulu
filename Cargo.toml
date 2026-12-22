@@ -51,17 +51,24 @@ maintainer = "Yavuzhan KILIÇ"
 section = "net"
 priority = "optional"
 depends = "$auto, nftables"
-recommends = "systemd-resolved"
+# Arayüz isteğe bağlı: sunucuda --no-install-recommends ile kurulabilir.
+recommends = "systemd-resolved, python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1, pkexec | policykit-1"
 default-features = false
 extended-description = """\
 Yerel çalışan DPI atlatma aracı. Engellenen sitelere erişirken internet \
 sağlayıcısının paket incelemesini (DPI) atlatmak için bağlantının ilk \
 paketlerini böler, sahte paket gönderir ve DNS'i şifreler. VPN değildir; \
-trafik başka bir sunucuya gitmez. Kullanım: sudo kapikulu \
-(açılışta başlatmak için: sudo kapikulu service install)."""
+trafik başka bir sunucuya gitmez. Uygulama menüsünden Kapıkulu'yu açın \
+ya da komut satırından kullanın: sudo kapikulu service install."""
 maintainer-scripts = "debian/"
 assets = [
     ["target/release/kapikulu", "usr/bin/", "755"],
+    ["linux/kapikulu-gui", "usr/bin/", "755"],
+    ["linux/gui.py", "usr/lib/kapikulu/", "644"],
+    ["linux/ayar.py", "usr/lib/kapikulu/", "644"],
+    ["linux/io.github.yavuzhan_kilic.Kapikulu.desktop", "usr/share/applications/", "644"],
+    ["linux/kapikulu.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["linux/io.github.yavuzhan_kilic.kapikulu.policy", "usr/share/polkit-1/actions/", "644"],
     ["README.md", "usr/share/doc/kapikulu/README.md", "644"],
 ]
 

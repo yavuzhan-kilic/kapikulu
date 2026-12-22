@@ -20,6 +20,7 @@ use anyhow::{Context, Result};
 
 /// `service install`'dan sonra gelen ham argümanlar. Servis başka bir
 /// klasörde çalıştığı için `--blacklist` yollarını mutlak yola çeviriyoruz.
+/// `--no-autostart` kurulumun kendi seçeneği, servise geçmiyor.
 pub(crate) fn install_args(raw: &[OsString]) -> Result<Vec<OsString>> {
     let pos = raw
         .iter()
@@ -29,6 +30,9 @@ pub(crate) fn install_args(raw: &[OsString]) -> Result<Vec<OsString>> {
     let mut it = raw[pos + 1..].iter();
     while let Some(a) = it.next() {
         let s = a.to_string_lossy();
+        if s == "--no-autostart" {
+            continue;
+        }
         if s == "--blacklist" {
             out.push(a.clone());
             if let Some(p) = it.next() {
@@ -65,6 +69,7 @@ mod tests {
             "kapikulu.exe",
             "service",
             "install",
+            "--no-autostart",
             "--preset",
             "turkey",
             "-v",

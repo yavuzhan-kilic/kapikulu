@@ -23,6 +23,7 @@ use anyhow::{Context, Result, bail};
 use nfq::{Queue, Verdict as NfVerdict};
 use tracing::{debug, info, warn};
 
+use super::dnsguard::{self, Paths};
 use super::{load_blacklist, netfilter};
 use crate::config::Config;
 use crate::techniques::{Pipeline, Verdict};
@@ -112,40 +113,106 @@ fn systemctl(args: &[&str]) -> bool {
     })
 }
 
-/// Çalışırken systemd-resolved'a şifreli DNS ayarını veriyor, bırakılınca geri alıyor.
-struct EncryptedDns;
+/// DNS bekçisinin kararlarını sisteme uyguluyor: nftables yönlendirmesi ve
+/// systemd-resolved'un şifreli DNS ayarı.
+struct SystemDns {
+    cfg: Config,
+}
 
-impl EncryptedDns {
-    fn apply() -> Option<EncryptedDns> {
-        if !systemctl(&["is-active", "--quiet", "systemd-resolved"]) {
-            warn!(
-                "systemd-resolved çalışmıyor; şifreli DNS kullanılamıyor (DNS yönlendirmesi yine çalışıyor)"
-            );
-            return None;
-        }
+impl SystemDns {
+    fn set_dot(servers: &[usize]) {
         let path = Path::new(netfilter::RESOLVED_DROPIN);
-        let written = path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(path, netfilter::resolved_conf()));
-        if let Err(e) = written {
-            warn!("şifreli DNS ayarı yazılamadı ({}): {e}", path.display());
-            return None;
+        let changed = if servers.is_empty() {
+            std::fs::remove_file(path)
+        } else {
+            path.parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(path, netfilter::resolved_conf(servers)))
+        };
+        if let Err(e) = changed {
+            warn!(
+                "şifreli DNS ayarı değiştirilemedi ({}): {e}",
+                path.display()
+            );
         }
         if !systemctl(&["restart", "systemd-resolved"]) {
-            warn!("systemd-resolved yeniden başlatılamadı; şifreli DNS devrede olmayabilir");
+            warn!("systemd-resolved yeniden başlatılamadı; DNS ayarı hemen geçerli olmayabilir");
         }
-        info!("şifreli DNS (DNS-over-TLS) systemd-resolved üzerinden açıldı");
-        Some(EncryptedDns)
+    }
+
+    fn write_status(word: &str) {
+        if let Err(e) = std::fs::write(netfilter::DNS_STATUS, word) {
+            debug!("DNS durumu yazılamadı: {e}");
+        }
     }
 }
 
-impl Drop for EncryptedDns {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(netfilter::RESOLVED_DROPIN);
-        if !systemctl(&["restart", "systemd-resolved"]) {
-            warn!("systemd-resolved yeniden başlatılamadı; eski DNS ayarı açılışa kadar sürebilir");
+impl dnsguard::Apply for SystemDns {
+    fn apply(&mut self, old: &Paths, new: &Paths) {
+        if (old.v4, old.v6) != (new.v4, new.v6) {
+            let script = netfilter::dns_update(&self.cfg, new.v4, new.v6);
+            if !script.is_empty()
+                && let Err(e) = nft(&script, false)
+            {
+                warn!("DNS yönlendirmesi değiştirilemedi: {e:#}");
+            }
         }
+        if old.dot != new.dot {
+            Self::set_dot(&new.dot);
+        }
+        // Eski yoldan gelen (belki sahte) cevaplar önbellekte kalmasın.
+        flush_dns_cache();
+        Self::write_status(new.label());
+    }
+
+    fn dot_available(&self) -> bool {
+        systemctl(&["is-active", "--quiet", "systemd-resolved"])
+    }
+
+    fn routes(&self) -> String {
+        let v4 = std::fs::read_to_string("/proc/net/route").unwrap_or_default();
+        let v6 = std::fs::read_to_string("/proc/net/ipv6_route").unwrap_or_default();
+        netfilter::default_routes(&v4, &v6)
+    }
+}
+
+/// DNS bekçisinin thread'i. Bırakılınca durup açtığı ayarları geri alıyor.
+struct DnsGuard {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl DnsGuard {
+    fn start(cfg: &Config) -> Result<DnsGuard> {
+        // Önceki çalışma düzgün kapanamadıysa (kill -9) resolved ayarı
+        // kalmış olabilir; temiz bir durumdan başlayalım.
+        if Path::new(netfilter::RESOLVED_DROPIN).exists() {
+            SystemDns::set_dot(&[]);
+        }
+        SystemDns::write_status(Paths::default().label());
+        let stop = Arc::new(AtomicBool::new(false));
+        let (flag, cfg) = (Arc::clone(&stop), cfg.clone());
+        let thread = std::thread::Builder::new()
+            .name("kapikulu-dns".into())
+            .spawn(move || {
+                let sys = SystemDns { cfg: cfg.clone() };
+                dnsguard::run(cfg, sys, &flag);
+            })
+            .context("DNS thread'i başlatılamadı")?;
+        Ok(DnsGuard {
+            stop,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for DnsGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        let _ = std::fs::remove_file(netfilter::DNS_STATUS);
     }
 }
 
@@ -297,10 +364,10 @@ pub struct Engine {
     pipeline: Pipeline,
     raw: RawSender,
     stopping: Arc<AtomicBool>,
-    // Sıra önemli değil: kurallarda `bypass` var, kuyruk kapanınca paketler
-    // zaten normal yoluna gidiyor.
+    // Sıra önemli: alanlar yukarıdan aşağı bırakılıyor. DNS bekçisi tablodaki
+    // zinciri değiştirdiği için tablodan önce durmalı.
+    _dns: Option<DnsGuard>,
     _rules: Rules,
-    _dns: Option<EncryptedDns>,
 }
 
 fn open_queue() -> Result<Queue> {
@@ -334,11 +401,14 @@ impl Engine {
             None
         };
         let raw = RawSender::new()?;
-        let rules = Rules::apply(&script)?;
-        let dns = if cfg.doh { EncryptedDns::apply() } else { None };
-        if cfg.doh || cfg.dns_v4.is_some() || cfg.dns_v6.is_some() {
-            flush_dns_cache();
-        }
+        // DNS yönlendirmesi kapalı başlıyor; bekçi sunucuların cevap verdiğini
+        // görünce açıyor. Yoksa dış DNS'i engelleyen ağlarda internet giderdi.
+        let rules = Rules::apply(&(script + &netfilter::dns_update(&cfg, false, false)))?;
+        let dns = if cfg.doh || cfg.dns_v4.is_some() || cfg.dns_v6.is_some() {
+            Some(DnsGuard::start(&cfg)?)
+        } else {
+            None
+        };
 
         // QUIC engeli ve DNS işleri nftables'ta; paket döngüsü bunlarla uğraşmasın.
         let pipeline_cfg = Config {
@@ -353,8 +423,8 @@ impl Engine {
             pipeline: Pipeline::new(pipeline_cfg, blacklist),
             raw,
             stopping: Arc::new(AtomicBool::new(false)),
-            _rules: rules,
             _dns: dns,
+            _rules: rules,
         })
     }
 
@@ -468,11 +538,12 @@ pub fn print_filter(cfg: &Config) -> Result<()> {
         println!(
             "# {}\n{}",
             netfilter::RESOLVED_DROPIN,
-            netfilter::resolved_conf()
+            netfilter::resolved_conf(&[0, 1, 2, 3, 4])
         );
     }
     if is_elevated() {
-        match nft(&script, true) {
+        let update = netfilter::dns_update(cfg, true, true);
+        match nft(&(script + &update), true) {
             Ok(()) => eprintln!("kurallar geçerli (nft -c ile doğrulandı)"),
             Err(e) => eprintln!("UYARI: {e:#}"),
         }

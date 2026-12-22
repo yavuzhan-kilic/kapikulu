@@ -75,6 +75,17 @@ pub enum ServiceAction {
     Install {
         #[command(flatten)]
         opts: RunOpts,
+        /// Kur ve başlat, ama bilgisayar açılınca kendiliğinden başlamasın
+        #[cfg(target_os = "linux")]
+        #[arg(long, help_heading = "Servis")]
+        no_autostart: bool,
+    },
+    /// Açılışta otomatik başlatmayı aç ya da kapat
+    #[cfg(target_os = "linux")]
+    #[command(help_template = HELP_TEMPLATE, override_usage = "kapikulu service autostart <on|off>")]
+    Autostart {
+        #[arg(value_name = "on|off", value_parser = ["on", "off"])]
+        state: String,
     },
     /// Servisi durdur ve kaldır
     #[command(help_template = HELP_TEMPLATE, override_usage = "kapikulu service uninstall")]
@@ -805,7 +816,7 @@ mod tests {
         let cli = parse(&["service", "install", "--preset", "turkey", "-v"]).unwrap();
         match cli.command {
             Some(Command::Service {
-                action: ServiceAction::Install { opts },
+                action: ServiceAction::Install { opts, .. },
             }) => assert_eq!(opts.profile(), Some(Profile::DEFAULT)),
             other => panic!("{other:?}"),
         }

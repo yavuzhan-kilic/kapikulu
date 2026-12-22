@@ -24,7 +24,8 @@ pub fn handle(action: ServiceAction) -> Result<()> {
         bail!("servis işlemleri için root yetkisi gerekli (sudo ile çalıştırın)");
     }
     match action {
-        ServiceAction::Install { opts } => install(&opts),
+        ServiceAction::Install { opts, no_autostart } => install(&opts, !no_autostart),
+        ServiceAction::Autostart { state } => autostart(state == "on"),
         ServiceAction::Uninstall => uninstall(),
         ServiceAction::Start => systemctl(&["start", systemd::UNIT_NAME], "servis başlatıldı."),
         ServiceAction::Stop => systemctl(&["stop", systemd::UNIT_NAME], "servis durduruldu."),
@@ -68,7 +69,19 @@ fn check_protected(exe: &Path) -> Result<()> {
     Ok(())
 }
 
-fn install(opts: &RunOpts) -> Result<()> {
+fn autostart(on: bool) -> Result<()> {
+    if !Path::new(systemd::UNIT_PATH).exists() {
+        bail!("servis kurulu değil");
+    }
+    let (verb, msg) = if on {
+        ("enable", "servis açılışta otomatik başlayacak.")
+    } else {
+        ("disable", "servis artık açılışta otomatik başlamayacak.")
+    };
+    systemctl(&[verb, systemd::UNIT_NAME], msg)
+}
+
+fn install(opts: &RunOpts, autostart: bool) -> Result<()> {
     // Seçenekleri şimdiden kontrol et, hatalı ayarla servis kurulmasın.
     let cfg = Config::from_opts(opts).map_err(anyhow::Error::msg)?;
     let exe = std::env::current_exe().context("exe yolu alınamadı")?;
@@ -83,8 +96,9 @@ fn install(opts: &RunOpts) -> Result<()> {
     std::fs::write(systemd::UNIT_PATH, unit)
         .with_context(|| format!("{} yazılamadı", systemd::UNIT_PATH))?;
     systemctl(&["daemon-reload"], "")?;
+    let verb = if autostart { "enable" } else { "disable" };
+    systemctl(&[verb, systemd::UNIT_NAME], "")?;
     // Zaten çalışıyorsa yeni ayarla yeniden başlasın.
-    systemctl(&["enable", systemd::UNIT_NAME], "")?;
     systemctl(&["restart", systemd::UNIT_NAME], "")?;
     println!(
         "servis kuruldu ve başlatıldı: {} ({})",

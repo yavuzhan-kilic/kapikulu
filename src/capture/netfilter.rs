@@ -31,6 +31,18 @@ const FIRST_PACKETS: u32 = 6;
 /// düzgün kapanamasa bile ayar yeniden başlatınca kendiliğinden gidiyor.
 pub const RESOLVED_DROPIN: &str = "/run/systemd/resolved.conf.d/kapikulu.conf";
 
+/// Kullandığımız DNS yolunu yazdığımız dosya; arayüz bunu gösteriyor.
+pub const DNS_STATUS: &str = "/run/kapikulu.dns";
+
+/// Şifreli DNS (853. port) sunucuları: adres ve sertifikada beklenen ad.
+pub const DOT_SERVERS: [(&str, &str); 5] = [
+    ("1.1.1.1", "cloudflare-dns.com"),
+    ("1.0.0.1", "cloudflare-dns.com"),
+    ("8.8.8.8", "dns.google"),
+    ("2606:4700:4700::1111", "cloudflare-dns.com"),
+    ("2001:4860:4860::8888", "dns.google"),
+];
+
 /// Paket döngüsüne (NFQUEUE) gelmesi gereken bir şey var mı? Sadece QUIC
 /// engeli ya da DNS yönlendirmesi açıksa döngüye gerek yok, nftables yetiyor.
 pub fn needs_queue(cfg: &Config) -> bool {
@@ -45,7 +57,7 @@ pub fn ruleset(cfg: &Config) -> Option<String> {
     let q = format!("queue num {QUEUE_NUM} bypass");
     let mut out_rules: Vec<String> = Vec::new();
     let mut in_rules: Vec<String> = Vec::new();
-    let mut nat_rules: Vec<String> = Vec::new();
+    let nat_rules = dns_rules(cfg, true, true);
 
     if cfg.block_quic {
         out_rules.push("udp dport 443 drop".into());
@@ -71,24 +83,6 @@ pub fn ruleset(cfg: &Config) -> Option<String> {
         ));
         // Sahte "302 yönlendirme" sayfaları küçük IP ID'siyle geliyor (bkz. passive.rs).
         in_rules.push(format!("tcp sport 80 ip id 0-15 {q}"));
-    }
-    if let Some(a) = cfg.dns_v4 {
-        for proto in ["udp", "tcp"] {
-            nat_rules.push(format!(
-                "ip daddr != 127.0.0.0/8 {proto} dport 53 dnat ip to {}:{}",
-                a.ip(),
-                a.port()
-            ));
-        }
-    }
-    if let Some(a) = cfg.dns_v6 {
-        for proto in ["udp", "tcp"] {
-            nat_rules.push(format!(
-                "ip6 daddr != ::1 {proto} dport 53 dnat ip6 to [{}]:{}",
-                a.ip(),
-                a.port()
-            ));
-        }
     }
 
     if out_rules.is_empty() && in_rules.is_empty() && nat_rules.is_empty() {
@@ -133,6 +127,72 @@ pub fn ruleset(cfg: &Config) -> Option<String> {
     Some(s)
 }
 
+/// DNS yönlendirme kuralları. `v4`/`v6`: o ailenin sunucusu cevap veriyor mu?
+///
+/// IPv4 çalışıyorsa IPv6 kuralını da koyuyoruz: yoksa modemin IPv6 DNS'ine
+/// giden sorgular yönlendirmeden kaçardı.
+fn dns_rules(cfg: &Config, v4: bool, v6: bool) -> Vec<String> {
+    let mut rules = Vec::new();
+    let v4 = v4 && cfg.dns_v4.is_some();
+    if let Some(a) = cfg.dns_v4.filter(|_| v4) {
+        for proto in ["udp", "tcp"] {
+            rules.push(format!(
+                "ip daddr != 127.0.0.0/8 {proto} dport 53 dnat ip to {}:{}",
+                a.ip(),
+                a.port()
+            ));
+        }
+    }
+    if let Some(a) = cfg.dns_v6.filter(|_| v4 || v6) {
+        for proto in ["udp", "tcp"] {
+            rules.push(format!(
+                "ip6 daddr != ::1 {proto} dport 53 dnat ip6 to [{}]:{}",
+                a.ip(),
+                a.port()
+            ));
+        }
+    }
+    rules
+}
+
+/// Yüklü tablodaki DNS yönlendirmesini değiştirir. Zinciri boşaltıp çalışan
+/// kuralları koyuyor; tek seferde uygulandığı için arada boşluk olmuyor.
+/// DNS yönlendirmesi hiç istenmediyse boş dönüyor (zincir de yok).
+pub fn dns_update(cfg: &Config, v4: bool, v6: bool) -> String {
+    if cfg.dns_v4.is_none() && cfg.dns_v6.is_none() {
+        return String::new();
+    }
+    let mut s = format!("flush chain inet {TABLE} dns\n");
+    for r in dns_rules(cfg, v4, v6) {
+        let _ = writeln!(s, "add rule inet {TABLE} dns {r}");
+    }
+    s
+}
+
+/// `/proc/net/route` ve `/proc/net/ipv6_route` içinden varsayılan yolların
+/// özeti (arayüz ve ağ geçidi). Değişmesi başka bir ağa geçildiğini, boş
+/// olması ağ olmadığını gösteriyor. Sayaç sütunlarını almıyoruz, onlar sürekli
+/// değişiyor.
+pub fn default_routes(v4: &str, v6: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for l in v4.lines().skip(1) {
+        let c: Vec<&str> = l.split_whitespace().collect();
+        if c.len() > 7 && c[1] == "00000000" && c[7] == "00000000" {
+            out.push(format!("{} {}", c[0], c[2]));
+        }
+    }
+    for l in v6.lines() {
+        let c: Vec<&str> = l.split_whitespace().collect();
+        // Çekirdek "ulaşılamaz" varsayılan yolu lo üzerinde tutuyor; o ağ değil.
+        if c.len() > 9 && c[1] == "00" && c[0].bytes().all(|b| b == b'0') && c[9] != "lo" {
+            out.push(format!("{} {}", c[9], c[4]));
+        }
+    }
+    out.sort();
+    out.dedup();
+    out.join("\n")
+}
+
 /// Kapıkulu durunca tabloyu silen komut dosyası.
 pub fn cleanup() -> String {
     format!("add table inet {TABLE}\ndelete table inet {TABLE}\n")
@@ -145,14 +205,23 @@ pub fn cleanup() -> String {
 /// - `DNSOverTLS=opportunistic`: TLS olmazsa (853. port kapalıysa) düz DNS'e
 ///   düşüyor. O sorgular da nftables'ın DNS yönlendirmesine takılıyor. "yes"
 ///   deseydik 853'ü engelleyen bir ağda internet tamamen giderdi.
-pub fn resolved_conf() -> String {
-    "# Kapıkulu tarafından eklendi; Kapıkulu durunca silinir.\n\
-     [Resolve]\n\
-     DNS=1.1.1.1#cloudflare-dns.com 1.0.0.1#cloudflare-dns.com 8.8.8.8#dns.google \
-     2606:4700:4700::1111#cloudflare-dns.com 2001:4860:4860::8888#dns.google\n\
-     DNSOverTLS=opportunistic\n\
-     Domains=~.\n"
-        .to_string()
+///
+/// `servers`: `DOT_SERVERS` içinden, ulaşılabilen sunucuların sırası. Kapalı
+/// olanları yazarsak resolved her seferinde önce onları bekliyor.
+pub fn resolved_conf(servers: &[usize]) -> String {
+    let list: Vec<String> = servers
+        .iter()
+        .filter_map(|&i| DOT_SERVERS.get(i))
+        .map(|(ip, name)| format!("{ip}#{name}"))
+        .collect();
+    format!(
+        "# Kapıkulu tarafından eklendi; Kapıkulu durunca silinir.\n\
+         [Resolve]\n\
+         DNS={}\n\
+         DNSOverTLS=opportunistic\n\
+         Domains=~.\n",
+        list.join(" ")
+    )
 }
 
 #[cfg(test)]
@@ -230,11 +299,45 @@ mod tests {
     }
 
     #[test]
+    fn dns_update_only_working_servers() {
+        let c = Profile::DEFAULT.config();
+        assert_eq!(
+            dns_update(&c, false, false),
+            "flush chain inet kapikulu dns\n",
+            "hiçbiri çalışmıyorsa ağın kendi DNS'i kalmalı"
+        );
+        let all = dns_update(&c, true, false);
+        assert!(all.contains("add rule inet kapikulu dns ip daddr"));
+        assert!(all.contains("add rule inet kapikulu dns ip6 daddr"));
+        let v6 = dns_update(&c, false, true);
+        assert!(!v6.contains("dnat ip to") && v6.contains("dnat ip6 to"));
+        assert!(dns_update(&Config::default(), true, true).is_empty());
+    }
+
+    #[test]
+    fn default_route_summary() {
+        let v4 = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\n\
+                  wlp2s0\t00000000\t0101A8C0\t0003\t0\t7\t600\t00000000\t0\n\
+                  wlp2s0\t0001A8C0\t00000000\t0001\t0\t0\t600\t00FFFFFF\t0\n";
+        let z = "0".repeat(32);
+        let gw = "fe800000000000000000000000000001";
+        let v6 = format!(
+            "{z} 00 {z} 00 {gw} 00000258 00000004 00000000 00000003 wlp2s0\n\
+             {z} 00 {z} 00 {z} ffffffff 00000001 00000000 00200200 lo\n"
+        );
+        assert_eq!(
+            default_routes(v4, &v6),
+            format!("wlp2s0 0101A8C0\nwlp2s0 {gw}")
+        );
+        assert_eq!(default_routes("Iface\n", ""), "");
+    }
+
+    #[test]
     fn resolved_routes_everything() {
-        let c = resolved_conf();
+        let c = resolved_conf(&[0, 2]);
         assert!(c.contains("[Resolve]"));
         assert!(c.contains("Domains=~."));
-        assert!(c.contains("1.1.1.1#cloudflare-dns.com"));
+        assert!(c.contains("DNS=1.1.1.1#cloudflare-dns.com 8.8.8.8#dns.google\n"));
         assert!(c.contains("DNSOverTLS=opportunistic"));
         assert!(cleanup().ends_with("delete table inet kapikulu\n"));
     }

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Kapıkulu</vendor>
+  <vendor_url>https://github.com/yavuzhan-kilic/kapikulu</vendor_url>
+  <!-- Sadece "kapikulu service ..." komutları. Yönetici şifresi gerekiyor;
+       art arda ayar değiştirirken birkaç dakika tekrar sorulmuyor. -->
+  <action id="io.github.yavuzhan_kilic.kapikulu.service">
+    <description>Kapıkulu servisini yönet</description>
+    <message>Kapıkulu'yu açmak, kapatmak ya da ayarını değiştirmek için yetki gerekiyor</message>
+    <icon_name>kapikulu</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/kapikulu</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">service</annotate>
+  </action>
+</policyconfig>

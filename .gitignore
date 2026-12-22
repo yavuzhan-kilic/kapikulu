@@ -2,3 +2,4 @@
 /vendor/windivert/x64/
 /vendor/windivert/x86/
 *.log
+__pycache__/
