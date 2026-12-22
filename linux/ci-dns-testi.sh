@@ -19,7 +19,11 @@ engeli_kaldir() { nft delete table inet ci_engel 2>/dev/null || true; }
 bitis() {
     kod=$?
     engeli_kaldir
-    [ "$kod" = 0 ] || journalctl -u kapikulu --no-pager -n 60
+    if [ "$kod" != 0 ]; then
+        journalctl -u kapikulu --no-pager -n 60
+        # Açık kalırsa sonraki CI adımlarının bağlantılarını da etkiler.
+        systemctl stop kapikulu || true
+    fi
     exit "$kod"
 }
 trap bitis EXIT
@@ -43,7 +47,9 @@ internet_var() {
 
 echo "== 1. Dış DNS baştan engelli"
 engelle
-kapikulu service install --preset turkey -v
+# "hafif": burada DNS deneniyor. CI makinesi sunuculara çok yakın olduğu için
+# diğer profillerin sahte paketi bazen sunucuya ulaşıp bağlantıyı bozuyor.
+kapikulu service install --preset hafif -v
 sleep 6
 bekle ag 5
 internet_var "engelliyken"
