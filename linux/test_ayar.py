@@ -46,6 +46,18 @@ class AyarTesti(unittest.TestCase):
         self.assertEqual(ayar.hata_metni("x\nhata: nft bulunamadı\n"), "nft bulunamadı")
         self.assertEqual(ayar.hata_metni(""), "bilinmeyen hata")
 
+    def test_kablolu(self):
+        a = ayar.kablolu_aygit
+        self.assertIsNone(a(""))
+        self.assertIsNone(a("wlo1:wifi:connected\nlo:loopback:connected (externally)\n"))
+        self.assertIsNone(a("veth1:ethernet:unmanaged\n"))
+        self.assertEqual(a("eno1:ethernet:unavailable\n"), "eno1")
+        self.assertEqual(a("eno1:ethernet:unavailable\nenp2s0:ethernet:connected\n"), "enp2s0")
+        self.assertFalse(ayar.kablo_takili("olmayan0"))
+        k = ayar.kablolu_ekle_komutu("eno1")
+        self.assertEqual(k[k.index("ifname") + 1], "eno1")
+        self.assertEqual(k[k.index("connection.autoconnect") + 1], "yes")
+
     def test_bekleyen(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(
             os.environ, {"XDG_CONFIG_HOME": d}

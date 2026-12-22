@@ -12,6 +12,7 @@ KAPIKULU = "/usr/bin/kapikulu"
 BIRIM = "kapikulu.service"
 BIRIM_DOSYASI = "/etc/systemd/system/kapikulu.service"
 DNS_DURUMU = "/run/kapikulu.dns"
+KABLOLU_PROFIL = "Kapıkulu kablolu"
 
 # Komut satırındaki ad, görünen ad, açıklama.
 PROFILLER = [
@@ -82,6 +83,45 @@ def ac_komutu(istenen, kurulu):
 def systemctl_oku(metin):
     """`systemctl show -p ...` çıktısı ("Ad=değer" satırları)."""
     return dict(s.split("=", 1) for s in metin.splitlines() if "=" in s)
+
+
+def kablolu_aygit(metin):
+    """Kablolu ağ kartının adı, yoksa None. Birden fazlaysa kablosu takılı olan.
+
+    `metin`: `LC_ALL=C nmcli -t -f DEVICE,TYPE,STATE device` çıktısı.
+    """
+    takili_degil = None
+    for s in metin.splitlines():
+        ad, tur, durum = (s.split(":", 2) + ["", ""])[:3]
+        # Sanal kartları (konteyner, sanal makine) NetworkManager yönetmiyor.
+        if tur != "ethernet" or durum in ("unmanaged", "connected (externally)"):
+            continue
+        if durum != "unavailable":
+            return ad
+        takili_degil = takili_degil or ad
+    return takili_degil
+
+
+def kablo_takili(aygit):
+    try:
+        with open(f"/sys/class/net/{aygit}/carrier", encoding="ascii") as f:
+            return f.read().strip() == "1"
+    except OSError:
+        return False
+
+
+def kablolu_ekle_komutu(aygit):
+    """Adresi ağdan (DHCP) alan, açılışta kendiliğinden bağlanan profil.
+
+    Bazı kurulumlarda sistemin kendi kablolu profili adres istemiyor: "bağlı"
+    görünüyor ama internet yok. Öncelik, bizimki onun yerine seçilsin diye.
+    """
+    return [
+        *("nmcli", "connection", "add", "type", "ethernet"),
+        *("ifname", aygit, "con-name", KABLOLU_PROFIL),
+        *("ipv4.method", "auto", "ipv6.method", "auto"),
+        *("connection.autoconnect", "yes", "connection.autoconnect-priority", "100"),
+    ]
 
 
 def hata_metni(stderr):

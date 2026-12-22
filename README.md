@@ -390,6 +390,11 @@ Uygulama menüsünden **Kapıkulu**'yu açın (ya da `kapikulu-gui`). Açma/kapa
 günlük tek pencerede. Pencere yönetici olarak çalışmaz; değişiklik yaparken sistem şifrenizi sorar. Pencereyi kapatmak
 Kapıkulu'yu durdurmaz, arka planda servis olarak çalışmaya devam eder.
 
+**Kablolu ağa otomatik bağlan:** Bazı ağlarda ve kurulumlarda kablo "bağlı" görünür ama bilgisayar ağdan adres
+istemediği için internet olmaz. Bu anahtar, adresi ağdan (DHCP) alan ve açılışta kendiliğinden seçilen bir NetworkManager
+profili ("Kapıkulu kablolu") ekler. Kapıkulu'nun açık olması gerekmez. Kapatınca profil silinir, eski profile dönülür.
+Paket kaldırılınca internet kesilmesin diye profil yerinde kalır; silmek için: `nmcli connection delete "Kapıkulu kablolu"`.
+
 Arayüz gerekmiyorsa (ör. sunucu) `sudo apt install --no-install-recommends ./kapikulu_*.deb` ile kurun.
 
 ### Komut satırı

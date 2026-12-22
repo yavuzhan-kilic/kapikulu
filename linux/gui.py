@@ -3,6 +3,7 @@
 Pencere normal kullanıcı olarak çalışıyor ve sadece durumu gösteriyor. Asıl işi
 systemd servisi yapıyor; açma, kapama ve ayar değiştirme `pkexec` ile
 `kapikulu service ...` komutlarını çalıştırıyor, şifreyi sistem soruyor.
+Kablolu ağ anahtarı servisten bağımsız, `nmcli` ile çalışıyor.
 
 Ubuntu 22.04'teki libadwaita 1.1 ile de çalışsın diye daha yeni parçalar
 (SwitchRow, ToolbarView...) kullanılmıyor.
@@ -69,6 +70,8 @@ class Pencere(Adw.ApplicationWindow):
         self.bekleyen = saklanan is not None
         self.istenen = saklanan or ayar.Ayar()
         self.doluyor = False  # satırları biz doldururken sinyalleri yok say
+        self.kablolu_aygit = None
+        self.kablolu_mesgul = False
 
         baslik = Adw.HeaderBar()
         gunluk = Gtk.Button(
@@ -97,6 +100,9 @@ class Pencere(Adw.ApplicationWindow):
         self.grup = Adw.PreferencesGroup(title="Ayarlar")
         for satir in (self.profil, self.dns.satir, self.otomatik.satir):
             self.grup.add(satir)
+        self.kablolu = self.anahtar("Kablolu ağa otomatik bağlan", "", self.kablolu_degisti)
+        self.ag_grubu = Adw.PreferencesGroup(title="Ağ", margin_top=24, visible=False)
+        self.ag_grubu.add(self.kablolu.satir)
 
         icerik = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
@@ -107,6 +113,7 @@ class Pencere(Adw.ApplicationWindow):
         )
         icerik.append(ust)
         icerik.append(self.grup)
+        icerik.append(self.ag_grubu)
         kaydir = Gtk.ScrolledWindow(
             hscrollbar_policy=Gtk.PolicyType.NEVER,
             vexpand=True,
@@ -122,12 +129,15 @@ class Pencere(Adw.ApplicationWindow):
         self.yenile()
         self.zamanlayici = GLib.timeout_add_seconds(YENILEME_SN, self.yenile)
         self.connect("close-request", self.kapaniyor)
+        # Ağ ayarları dışarıdan da değişebilir; pencereye dönünce yeniden bak.
+        self.connect("notify::is-active", lambda *_: self.is_active() and self.kablolu_yenile())
+        self.kablolu_yenile()
 
-    def anahtar(self, baslik, aciklama):
+    def anahtar(self, baslik, aciklama, degisince=None):
         dugme = Gtk.Switch(valign=Gtk.Align.CENTER)
         dugme.satir = Adw.ActionRow(title=baslik, subtitle=aciklama, activatable_widget=dugme)
         dugme.satir.add_suffix(dugme)
-        dugme.connect("notify::active", self.ayar_degisti)
+        dugme.connect("notify::active", degisince or self.ayar_degisti)
         return dugme
 
     def kapaniyor(self, _):
@@ -261,6 +271,62 @@ class Pencere(Adw.ApplicationWindow):
 
         calistir(["pkexec", ayar.KAPIKULU, *args], bitti)
 
+    # ---- Kablolu ağ ----
+
+    def kablolu_yenile(self):
+        if self.kablolu_mesgul:
+            return
+
+        def aygitlar_geldi(kod, cikti, _hata):
+            # nmcli yoksa ya da kablolu kart yoksa bölüm hiç görünmüyor.
+            self.kablolu_aygit = ayar.kablolu_aygit(cikti) if kod == 0 else None
+            calistir(["nmcli", "-t", "-f", "NAME", "connection", "show"], profiller_geldi)
+
+        def profiller_geldi(_kod, cikti, _hata):
+            if not self.kablolu_mesgul:
+                self.kablolu_ciz(ayar.KABLOLU_PROFIL in cikti.splitlines())
+
+        calistir(
+            ["env", "LC_ALL=C", "nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device"],
+            aygitlar_geldi,
+        )
+
+    def kablolu_ciz(self, acik):
+        self.ag_grubu.set_visible(self.kablolu_aygit is not None or acik)
+        self.kablolu.set_sensitive(not self.kablolu_mesgul)
+        self.kablolu.satir.set_subtitle(
+            "Bekleyin…"
+            if self.kablolu_mesgul
+            else "Kablo takılı ama internet yoksa açın; her açılışta kendiliğinden bağlanır"
+        )
+        self.doluyor = True
+        self.kablolu.set_active(acik)
+        self.doluyor = False
+
+    def kablolu_degisti(self, *_):
+        if self.doluyor:
+            return
+        acik = self.kablolu.get_active()
+        self.kablolu_mesgul = True
+        self.kablolu_ciz(acik)
+
+        def bitti(kod, _cikti, hata):
+            self.kablolu_mesgul = False
+            if kod != 0:
+                self.bildir(ayar.hata_metni(hata))
+            self.kablolu_yenile()
+
+        def eklendi(kod, cikti, hata):
+            if kod != 0 or not ayar.kablo_takili(self.kablolu_aygit):
+                bitti(kod, cikti, hata)  # kablo takılınca kendiliğinden bağlanacak
+                return
+            calistir(["nmcli", "connection", "up", "id", ayar.KABLOLU_PROFIL], bitti)
+
+        if acik:
+            calistir(ayar.kablolu_ekle_komutu(self.kablolu_aygit), eklendi)
+        else:
+            calistir(["nmcli", "connection", "delete", "id", ayar.KABLOLU_PROFIL], bitti)
+
     def bildir(self, metin):
         self.bildirim.add_toast(Adw.Toast(title=GLib.markup_escape_text(metin), timeout=6))
 
@@ -334,6 +400,8 @@ def kendini_dene():
         p = app.get_active_window()
         for d in ("active", "failed", "activating", "inactive"):
             p.ciz(d)
+        for acik in (True, False):
+            p.kablolu_ciz(acik)
         GunlukPenceresi(p).present()
 
     app.connect_after("activate", ac)
