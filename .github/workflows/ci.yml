@@ -30,10 +30,12 @@ jobs:
           cargo deb
       - name: Kuralları nft ile doğrula
         run: |
+          sudo apt-get update
           sudo apt-get install -y nftables
           sudo ./target/release/kapikulu --print-filter
       - name: Paketi kur
         run: |
+          exec > >(tee -a /tmp/adim.log) 2>&1
           sudo apt-get install -y ./target/debian/*.deb python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 \
             adwaita-icon-theme dbus-x11 xvfb imagemagick desktop-file-utils libxml2-utils
           desktop-file-validate linux/*.desktop
@@ -42,13 +44,23 @@ jobs:
         env:
           GSK_RENDERER: cairo
         run: |
+          exec > >(tee -a /tmp/adim.log) 2>&1
           (cd linux && python3 test_ayar.py)
           xvfb-run -a dbus-run-session kapikulu-gui --self-test
           xvfb-run -a -s "-screen 0 600x800x24" dbus-run-session sh -c \
             'kapikulu-gui & sleep 5; import -window root arayuz.png; kill $!'
       - name: Dış DNS engellenince internet gitmesin
         timeout-minutes: 6
-        run: sudo bash linux/ci-dns-testi.sh
+        run: |
+          exec > >(tee -a /tmp/adim.log) 2>&1
+          sudo bash linux/ci-dns-testi.sh
+      # Günlüğü açmadan da görülsün diye son satırları hata notu olarak yaz.
+      - name: Hata özeti
+        if: failure()
+        run: |
+          [ -f /tmp/adim.log ] || exit 0
+          ozet=$(tail -n 40 /tmp/adim.log | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')
+          echo "::error::$ozet"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
