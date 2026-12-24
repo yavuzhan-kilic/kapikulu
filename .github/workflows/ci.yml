@@ -86,7 +86,9 @@ jobs:
           desktop-file-validate linux/*.desktop
           xmllint --noout --nonet linux/*.policy linux/*.svg
       - name: Kuralları nft ile doğrula
-        run: sudo kapikulu --print-filter
+        run: |
+          sudo kapikulu --print-filter
+          sudo kapikulu --hotspot --print-filter
       - name: Arayüz
         env:
           GSK_RENDERER: cairo

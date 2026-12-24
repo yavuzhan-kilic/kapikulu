@@ -11,6 +11,7 @@ use tracing::{debug, info, warn};
 
 use super::{filter, load_blacklist};
 use crate::config::Config;
+use crate::hoplimit::HopLimit;
 use crate::netwatch::NetWatch;
 use crate::techniques::{Pipeline, Verdict};
 use doh_pool::DohPool;
@@ -47,6 +48,8 @@ pub struct Engine {
     seen: Arc<AtomicU64>,
     /// Ağ değişince DNS tarafını sıfırlıyor; motorla birlikte duruyor.
     _netwatch: Option<NetWatch>,
+    /// Hotspot modu: sistemin TTL'i; motor durunca eski haline dönüyor.
+    _hop_limit: Option<HopLimit>,
 }
 
 /// Filtreyi açar. WinDivert yük eşleştirmesini kabul etmezse daha basit
@@ -77,7 +80,7 @@ impl Engine {
             // cevapları dahil) atıyoruz. Yoksa uygulamalar engel sayfasına gitmeye devam eder.
             flush_dns_cache();
         }
-        let doh_enabled = cfg.doh;
+        let (doh_enabled, hotspot) = (cfg.doh, cfg.hotspot);
         let divert = Arc::new(divert);
         let pipeline = Pipeline::new(cfg, blacklist);
         let doh = if doh_enabled {
@@ -119,6 +122,7 @@ impl Engine {
             doh,
             seen,
             _netwatch: netwatch,
+            _hop_limit: hotspot.then(HopLimit::apply),
         })
     }
 

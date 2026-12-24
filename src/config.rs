@@ -5,6 +5,10 @@ use std::path::PathBuf;
 
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 
+/// Hotspot modunda bilgisayardan çıkan paketlerin TTL'i: telefondan geçerken
+/// bir azalıp telefonun kendi paketleri gibi 64 oluyor.
+pub const HOTSPOT_TTL: u8 = 65;
+
 const HELP_TEMPLATE: &str = "\
 {before-help}{name} {version}
 {about}
@@ -384,6 +388,15 @@ pub struct RunOpts {
     )]
     pub dnsv6_port: Option<u16>,
 
+    // ---- Hotspot ----
+    /// Teknik sayılmıyor: tek başına verilirse varsayılan profille çalışıyor.
+    #[arg(
+        long,
+        help_heading = "Hotspot",
+        help = "Çıkan paketlerin TTL'ini 65 yap; telefon hotspot'undan geçince telefonunkiler gibi 64 olur"
+    )]
+    pub hotspot: bool,
+
     // ---- Kara liste ----
     #[arg(
         long,
@@ -433,6 +446,8 @@ pub struct Config {
     pub doh: bool,
     pub dns_v4: Option<SocketAddrV4>,
     pub dns_v6: Option<SocketAddrV6>,
+    /// Çıkan paketlerin TTL'i `HOTSPOT_TTL` olsun.
+    pub hotspot: bool,
     pub blacklist: Vec<PathBuf>,
     pub verbose: bool,
 }
@@ -460,6 +475,7 @@ impl Default for Config {
             doh: false,
             dns_v4: None,
             dns_v6: None,
+            hotspot: false,
             blacklist: Vec::new(),
             verbose: false,
         }
@@ -620,6 +636,7 @@ impl Config {
         if let Some(a) = o.dnsv6_addr {
             c.dns_v6 = Some(SocketAddrV6::new(a, o.dnsv6_port.unwrap_or(53), 0, 0));
         }
+        c.hotspot = o.hotspot;
         c.blacklist.extend(o.blacklist.iter().cloned());
         c.verbose = o.verbose;
 
@@ -686,6 +703,7 @@ impl Config {
             (self.wrong_seq, "wrong-seq"),
             (self.block_quic, "block-quic"),
             (self.doh, "doh"),
+            (self.hotspot, "hotspot"),
         ] {
             if on {
                 v.push(name.into());
@@ -756,6 +774,17 @@ mod tests {
             Config::from_opts(&parse(&["--preset", "guclu", "--no-doh"]).unwrap().opts).unwrap();
         assert!(!c.doh && c.wrong_seq && c.dns_v4.is_some());
         assert!(parse(&["--doh", "--no-doh"]).is_err());
+    }
+
+    #[test]
+    fn hotspot_keeps_default_profile() {
+        let c = Config::from_opts(&parse(&["--hotspot"]).unwrap().opts).unwrap();
+        let expected = Config {
+            hotspot: true,
+            ..Profile::DEFAULT.config()
+        };
+        assert_eq!(c, expected);
+        assert!(!Profile::DEFAULT.config().hotspot);
     }
 
     #[test]

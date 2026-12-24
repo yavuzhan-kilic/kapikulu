@@ -20,6 +20,8 @@ pub mod techniques;
 #[cfg(windows)]
 pub mod doh;
 #[cfg(windows)]
+mod hoplimit;
+#[cfg(windows)]
 pub mod icon_art;
 #[cfg(windows)]
 pub mod install;

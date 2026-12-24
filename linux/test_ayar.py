@@ -25,8 +25,8 @@ class AyarTesti(unittest.TestCase):
 
     def test_kur_komutu_geri_okunuyor(self):
         for p in ayar.PROFIL_ADLARI:
-            for dns in (True, False):
-                a = Ayar(p, dns, True)
+            for dns, hotspot in ((True, False), (False, True)):
+                a = Ayar(p, dns, True, hotspot)
                 args = " " + " ".join(ayar.kur_komutu(a)[2:])
                 self.assertEqual(ayar.birimden_oku(birim(args), True), a)
         self.assertIn("--no-autostart", ayar.kur_komutu(Ayar(otomatik=False)))
@@ -63,7 +63,7 @@ class AyarTesti(unittest.TestCase):
             os.environ, {"XDG_CONFIG_HOME": d}
         ):
             self.assertIsNone(ayar.bekleyen_oku())
-            a = Ayar("guclu", False, False)
+            a = Ayar("guclu", False, False, True)
             ayar.bekleyen_yaz(a)
             self.assertEqual(ayar.bekleyen_oku(), a)
             with open(ayar.bekleyen_yolu(), "w", encoding="utf-8") as f:

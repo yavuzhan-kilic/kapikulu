@@ -94,6 +94,7 @@ fn check_sites() -> Vec<bool> {
 fn try_profile(p: PresetName, verbose: bool) -> Result<Vec<bool>, String> {
     let mut cfg = Profile::Preset(p).config();
     cfg.verbose = verbose;
+    cfg.hotspot = crate::settings::hotspot();
     let engine = Engine::new(cfg).map_err(|e| format!("{e:#}"))?;
     let handle = engine.shutdown_handle();
     let thread = std::thread::spawn(move || engine.run());

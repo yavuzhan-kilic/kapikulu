@@ -97,8 +97,11 @@ class Pencere(Adw.ApplicationWindow):
         self.profil.connect("notify::selected", self.ayar_degisti)
         self.dns = self.anahtar("Şifreli DNS", "Ağ engelliyorsa kendiliğinden devre dışı kalır")
         self.otomatik = self.anahtar("Açılışta başlat", "Bilgisayar açılınca kendiliğinden çalışır")
+        self.hotspot = self.anahtar(
+            "Hotspot modu", "Paketler telefonun kendi paketleri gibi görünür (TTL 65)"
+        )
         self.grup = Adw.PreferencesGroup(title="Ayarlar")
-        for satir in (self.profil, self.dns.satir, self.otomatik.satir):
+        for satir in (self.profil, self.dns.satir, self.hotspot.satir, self.otomatik.satir):
             self.grup.add(satir)
         self.kablolu = self.anahtar("Kablolu ağa otomatik bağlan", "", self.kablolu_degisti)
         self.ag_grubu = Adw.PreferencesGroup(title="Ağ", margin_top=24, visible=False)
@@ -218,6 +221,8 @@ class Pencere(Adw.ApplicationWindow):
         )
         self.dns.set_active(self.istenen.sifreli_dns)
         self.dns.satir.set_sensitive(not ozel)
+        self.hotspot.set_active(self.istenen.hotspot)
+        self.hotspot.satir.set_sensitive(not ozel)
         self.otomatik.set_active(self.istenen.otomatik)
         self.doluyor = False
 
@@ -240,6 +245,8 @@ class Pencere(Adw.ApplicationWindow):
                 return
         elif kaynak is self.dns:
             self.istenen.sifreli_dns = self.dns.get_active()
+        elif kaynak is self.hotspot:
+            self.istenen.hotspot = self.hotspot.get_active()
         else:
             sira = self.profil.get_selected()
             if sira >= len(ayar.PROFILLER):

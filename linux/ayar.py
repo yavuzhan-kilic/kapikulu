@@ -29,6 +29,7 @@ class Ayar:
     profil: str | None = "turkey"
     sifreli_dns: bool = True
     otomatik: bool = True
+    hotspot: bool = False
 
 
 def birimden_oku(metin, otomatik):
@@ -53,6 +54,8 @@ def birimden_oku(metin, otomatik):
             ayar.sifreli_dns = True
         elif a == "--no-doh":
             ayar.sifreli_dns = False
+        elif a == "--hotspot":
+            ayar.hotspot = True
         else:
             return ozel
     return ayar
@@ -67,6 +70,7 @@ def kur_komutu(ayar):
         "--preset",
         ayar.profil or "turkey",
         "--doh" if ayar.sifreli_dns else "--no-doh",
+        *(["--hotspot"] if ayar.hotspot else []),
     ]
 
 
@@ -152,7 +156,7 @@ def bekleyen_oku():
             d = json.load(f)
         if d["profil"] not in PROFIL_ADLARI:
             return None
-        return Ayar(d["profil"], bool(d["sifreli_dns"]), bool(d["otomatik"]))
+        return Ayar(d["profil"], bool(d["sifreli_dns"]), bool(d["otomatik"]), bool(d.get("hotspot")))
     except (OSError, ValueError, KeyError, TypeError):
         return None
 

@@ -17,6 +17,7 @@ use crate::config::PresetName;
 
 const KEY: &str = r"SOFTWARE\Kapikulu";
 const PROFILE: &str = "Profil";
+const HOTSPOT: &str = "Hotspot";
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -92,6 +93,15 @@ pub fn profile() -> Option<PresetName> {
 
 pub fn set_profile(p: PresetName) -> Result<()> {
     set_string(PROFILE, p.key())
+}
+
+/// Hotspot modu açık mı? Hiç seçilmemişse kapalı.
+pub fn hotspot() -> bool {
+    get_string(HOTSPOT).as_deref() == Some("1")
+}
+
+pub fn set_hotspot(on: bool) -> Result<()> {
+    set_string(HOTSPOT, if on { "1" } else { "0" })
 }
 
 /// Kaldırırken bütün ayarları siler.

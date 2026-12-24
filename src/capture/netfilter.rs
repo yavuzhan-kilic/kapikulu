@@ -13,7 +13,7 @@
 
 use std::fmt::Write as _;
 
-use crate::config::Config;
+use crate::config::{Config, HOTSPOT_TTL};
 
 /// nftables tablosunun adı (`inet kapikulu`).
 pub const TABLE: &str = "kapikulu";
@@ -85,7 +85,7 @@ pub fn ruleset(cfg: &Config) -> Option<String> {
         in_rules.push(format!("tcp sport 80 ip id 0-15 {q}"));
     }
 
-    if out_rules.is_empty() && in_rules.is_empty() && nat_rules.is_empty() {
+    if out_rules.is_empty() && in_rules.is_empty() && nat_rules.is_empty() && !cfg.hotspot {
         return None;
     }
 
@@ -96,6 +96,19 @@ pub fn ruleset(cfg: &Config) -> Option<String> {
     let _ = writeln!(s, "add table inet {TABLE}");
     let _ = writeln!(s, "delete table inet {TABLE}");
     let _ = writeln!(s, "table inet {TABLE} {{");
+    if cfg.hotspot {
+        // Kuyruktan önce çalışmalı: böldüğümüz parçalar TTL'i asıl paketten
+        // alıyor. Aralık, işletim sisteminin ya da ağın verdiği olağan
+        // değerler için; komşu keşfi (IPv6, 255) ve yerel ağ yayınları (1)
+        // bozulursa ağ kopar, traceroute'un küçük değerleri de kalsın.
+        s.push_str(
+            "\tchain hotspot {\n\t\ttype filter hook output priority mangle - 1; policy accept;\n",
+        );
+        let _ = writeln!(s, "\t\toifname \"lo\" return");
+        let _ = writeln!(s, "\t\tip ttl 33-128 ip ttl set {HOTSPOT_TTL}");
+        let _ = writeln!(s, "\t\tip6 hoplimit 33-128 ip6 hoplimit set {HOTSPOT_TTL}");
+        s.push_str("\t}\n");
+    }
     let mark = format!("meta mark & {MARK:#x} == {MARK:#x} return");
     if !out_rules.is_empty() {
         s.push_str(
@@ -296,6 +309,30 @@ mod tests {
             let r = ruleset(&Profile::Preset(p).config()).unwrap();
             assert!(balanced(&r), "{p:?}: {r}");
         }
+    }
+
+    #[test]
+    fn hotspot_chain_runs_before_queue() {
+        let c = Config {
+            hotspot: true,
+            ..Profile::DEFAULT.config()
+        };
+        let r = ruleset(&c).unwrap();
+        assert!(balanced(&r), "{r}");
+        assert!(r.contains("priority mangle - 1;"));
+        assert!(r.contains("ip ttl 33-128 ip ttl set 65"));
+        assert!(r.contains("ip6 hoplimit 33-128 ip6 hoplimit set 65"));
+        assert!(
+            !ruleset(&Profile::DEFAULT.config())
+                .unwrap()
+                .contains("hotspot")
+        );
+        // Tek başına da çalışıyor, paket döngüsü gerekmeden.
+        let c = Config {
+            hotspot: true,
+            ..Config::default()
+        };
+        assert!(!needs_queue(&c) && ruleset(&c).is_some());
     }
 
     #[test]
