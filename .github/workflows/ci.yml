@@ -10,8 +10,57 @@ permissions:
   contents: read
 
 jobs:
+  # Paketi desteklediğimiz en eski Ubuntu'da derliyoruz: program derlendiği
+  # sistemdeki glibc'den eskisinde çalışmıyor, yenisinde çalışıyor.
+  deb:
+    name: .deb (Ubuntu 22.04)
+    runs-on: ubuntu-24.04
+    container: ubuntu:22.04
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Derleme araçları
+        run: |
+          exec > >(tee -a /tmp/adim.log) 2>&1
+          apt-get update
+          apt-get install -y build-essential ca-certificates curl git
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: .deb paketi
+        run: |
+          exec > >(tee -a /tmp/adim.log) 2>&1
+          cargo install cargo-deb --locked
+          cargo deb
+      - name: 22.04'te kur ve aç
+        env:
+          GSK_RENDERER: cairo
+        run: |
+          exec > >(tee -a /tmp/adim.log) 2>&1
+          dpkg-deb -f target/debian/*.deb Version Depends
+          apt-get install -y ./target/debian/*.deb python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 \
+            adwaita-icon-theme dbus-x11 xvfb
+          kapikulu --version
+          (cd linux && python3 test_ayar.py)
+          xvfb-run -a dbus-run-session kapikulu-gui --self-test
+      # Günlüğü açmadan da görülsün diye son satırları hata notu olarak yaz.
+      - name: Hata özeti
+        if: failure()
+        run: |
+          [ -f /tmp/adim.log ] || exit 0
+          ozet=$(tail -n 40 /tmp/adim.log | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')
+          echo "::error::$ozet"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb-denenmemis
+          path: target/debian/*.deb
+          retention-days: 1
+
   linux:
-    name: Ubuntu (test + .deb)
+    name: Ubuntu 24.04 (test)
+    needs: deb
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -24,22 +73,20 @@ jobs:
         run: cargo clippy --all-targets --no-default-features -- -D warnings
       - name: Testler
         run: cargo test --no-default-features
-      - name: .deb paketi
-        run: |
-          cargo install cargo-deb --locked
-          cargo deb
-      - name: Kuralları nft ile doğrula
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y nftables
-          sudo ./target/release/kapikulu --print-filter
+      - uses: actions/download-artifact@v4
+        with:
+          name: deb-denenmemis
+          path: target/debian
       - name: Paketi kur
         run: |
           exec > >(tee -a /tmp/adim.log) 2>&1
+          sudo apt-get update
           sudo apt-get install -y ./target/debian/*.deb python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 \
             adwaita-icon-theme dbus-x11 xvfb imagemagick desktop-file-utils libxml2-utils
           desktop-file-validate linux/*.desktop
           xmllint --noout --nonet linux/*.policy linux/*.svg
+      - name: Kuralları nft ile doğrula
+        run: sudo kapikulu --print-filter
       - name: Arayüz
         env:
           GSK_RENDERER: cairo
@@ -67,6 +114,7 @@ jobs:
           name: arayuz-goruntusu
           path: arayuz.png
           if-no-files-found: ignore
+      # Bütün testlerden geçen paket: release'e eklenecek olan bu.
       - uses: actions/upload-artifact@v4
         with:
           name: kapikulu-deb
