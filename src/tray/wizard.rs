@@ -408,7 +408,7 @@ unsafe extern "system" fn finish_proc(hdlg: HWND, msg: u32, _wp: WPARAM, lp: LPA
                 hdlg,
                 IDC_DONE,
                 "Kapıkulu kullanıma hazır. Başlatınca saatin yanındaki bildirim alanında \
-                 Kapıkulu simgesini göreceksin. Simgeye tıklayarak açıp kapatabilirsin.\n\n\
+                 Kapıkulu simgesini göreceksin. Ayarlar için simgeye tıkla.\n\n\
                  Simge görünmüyorsa saatin yanındaki ^ okuna bak.",
             );
             set_text(hdlg, IDC_LAUNCH, "Kapıkulu'yu şimdi başlat");

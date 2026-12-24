@@ -1,6 +1,7 @@
 //! Bildirim alanı (tepsi) uygulaması, yani `kapikulu-tray.exe`.
 //!
-//! Konsol penceresi açmıyor, saatin yanında bir simge gösteriyor. Menüden motoru
+//! Konsol penceresi açmıyor, saatin yanında bir simge gösteriyor. Simgeye
+//! tıklayınca pencere (`panel`), sağ tıklayınca menü açılıyor. İkisinden de motoru
 //! açıp kapatabiliyor, ayarı (profili) seçebiliyor, bağlantı testini
 //! çalıştırabiliyor, "Windows ile başlat"ı ayarlayabiliyor, günlüğü
 //! açabiliyorsun. Argümansız açılırsa menüden seçilen profili (ilk açılışta
@@ -16,6 +17,7 @@
 pub mod autostart;
 mod autotest;
 pub mod icon;
+mod panel;
 pub mod setup;
 mod update;
 mod wizard;
@@ -40,15 +42,15 @@ use windows_sys::Win32::UI::Shell::{
     NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW, ShellExecuteW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, ChangeWindowMessageFilterEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-    DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, HICON,
-    IDCANCEL, IDYES, KillTimer, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK,
-    MB_SETFOREGROUND, MB_YESNO, MB_YESNOCANCEL, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
-    MF_STRING, MFT_RADIOCHECK, MSG, MSGFLT_ALLOW, MessageBoxW, PostMessageW, PostQuitMessage,
-    RegisterClassW, RegisterWindowMessageW, SW_SHOWNORMAL, SetForegroundWindow, SetMenuDefaultItem,
-    SetTimer, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
-    WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_ENDSESSION, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
-    WM_TIMER, WNDCLASSW,
+    ASFW_ANY, AllowSetForegroundWindow, AppendMenuW, ChangeWindowMessageFilterEx, CreatePopupMenu,
+    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW,
+    FindWindowW, GetCursorPos, GetMessageW, HICON, IDCANCEL, IDYES, KillTimer, MB_ICONERROR,
+    MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_SETFOREGROUND, MB_YESNO, MB_YESNOCANCEL,
+    MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MFT_RADIOCHECK, MSG, MSGFLT_ALLOW,
+    MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
+    SW_SHOWNORMAL, SetForegroundWindow, SetMenuDefaultItem, SetTimer, TPM_BOTTOMALIGN,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CONTEXTMENU,
+    WM_DESTROY, WM_ENDSESSION, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
 };
 
 use crate::capture::{self, Engine, ShutdownHandle};
@@ -60,6 +62,10 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_ENGINE_DONE: u32 = WM_APP + 2;
 const WM_TEST_DONE: u32 = WM_APP + 3;
 const WM_UPDATE: u32 = WM_APP + 4;
+/// İkinci kez açılan kopya, çalışan kopyadan penceresini göstermesini istiyor.
+const WM_SHOW_PANEL: u32 = WM_APP + 5;
+/// Pencere açılmadan, sadece simgeyle başla ("Windows ile başlat" görevi veriyor).
+const TRAY_ONLY: &str = "--sadece-simge";
 const TRAY_ID: u32 = 1;
 /// Kullanıcı balon bildirimine tıkladı (WM_USER + 5).
 const NIN_BALLOONUSERCLICK: u32 = 0x0405;
@@ -74,9 +80,10 @@ const ID_AUTOSTART: usize = 2;
 const ID_LOG: usize = 3;
 const ID_EXIT: usize = 4;
 const ID_INSTALL: usize = 5;
-const ID_UNINSTALL: usize = 6;
 const ID_TEST: usize = 7;
 const ID_UPDATE: usize = 8;
+const ID_HOTSPOT: usize = 9;
+const ID_PANEL: usize = 10;
 /// Profil menüsü: `ID_PROFILE_BASE + PresetName::ALL içindeki sıra`.
 const ID_PROFILE_BASE: usize = 100;
 
@@ -211,6 +218,7 @@ struct MenuState {
     autostart: bool,
     installed: bool,
     profile: Option<PresetName>,
+    hotspot: bool,
     testing: bool,
     update: Option<String>,
 }
@@ -241,6 +249,7 @@ impl App {
             autostart: self.autostart,
             installed: self.installed,
             profile: self.profile,
+            hotspot: self.cfg.hotspot,
             testing: self.testing,
             update: self.update.clone(),
         }
@@ -303,6 +312,7 @@ impl App {
         let nid = self.notify_data();
         // SAFETY: nid tamamen dolu.
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) };
+        panel::refresh();
     }
 
     fn remove_icon(&self) {
@@ -311,8 +321,12 @@ impl App {
         unsafe { Shell_NotifyIconW(NIM_DELETE, &nid) };
     }
 
-    /// Simgenin üstünde balon bildirimi gösterir (modal değil).
+    /// Simgenin üstünde balon bildirimi gösterir (modal değil). Pencere açıksa
+    /// sadece hatalar gösteriliyor, gerisi zaten pencerede görünüyor.
     fn balloon(&mut self, title: &str, text: &str, error: bool) {
+        if !error && panel::is_visible() {
+            return;
+        }
         let mut nid = self.notify_data();
         nid.uFlags |= NIF_INFO;
         nid.dwInfoFlags = if error { NIIF_ERROR } else { NIIF_INFO };
@@ -332,14 +346,13 @@ impl App {
         );
         self.update_balloon = true;
         self.update = Some(tag);
+        panel::refresh();
     }
 
     /// Profili kaydeder ve uygular. Motor çalışıyorsa yeni ayarla yeniden başlar.
     fn set_profile(&mut self, p: PresetName) -> Result<()> {
         settings::set_profile(p)?;
-        let mut cfg = Profile::Preset(p).config();
-        cfg.verbose = self.cfg.verbose;
-        self.cfg = cfg;
+        self.cfg = preset_config(p, self.cfg.verbose);
         self.profile = Some(p);
         info!("tepsi: profil {}", p.key());
         if self.running() {
@@ -347,6 +360,19 @@ impl App {
             self.start()?;
         }
         Ok(())
+    }
+
+    /// Hotspot modunu kaydeder ve uygular; yeni durumu döner.
+    fn toggle_hotspot(&mut self) -> Result<bool> {
+        let on = !self.cfg.hotspot;
+        settings::set_hotspot(on)?;
+        self.cfg.hotspot = on;
+        info!("tepsi: hotspot modu {}", if on { "açık" } else { "kapalı" });
+        if self.running() {
+            self.stop();
+            self.start()?;
+        }
+        Ok(on)
     }
 
     /// Bağlantı testini arka planda başlatır. Test kendi motorlarını
@@ -390,9 +416,7 @@ impl App {
             text.push_str(&format!("\n\nAyar kaydedilemedi: {e:#}"));
         }
         if let Some(best) = report.best {
-            let mut cfg = Profile::Preset(best).config();
-            cfg.verbose = self.cfg.verbose;
-            self.cfg = cfg;
+            self.cfg = preset_config(best, self.cfg.verbose);
             self.profile = Some(best);
         }
         if let Err(e) = self.start() {
@@ -494,6 +518,8 @@ fn show_menu(hwnd: HWND, s: &MenuState) -> usize {
         };
         let check = |b: bool| if b { MF_CHECKED } else { 0 };
         let gray = |b: bool| if b { MF_GRAYED } else { 0 };
+        item(menu, MF_STRING, ID_PANEL, "Pencereyi aç");
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
         if let Some(tag) = &s.update {
             item(
                 menu,
@@ -530,6 +556,12 @@ fn show_menu(hwnd: HWND, s: &MenuState) -> usize {
         }
         item(
             menu,
+            MF_STRING | check(s.hotspot) | gray(custom || s.testing),
+            ID_HOTSPOT,
+            "Hotspot modu",
+        );
+        item(
+            menu,
             MF_STRING | gray(custom || s.testing),
             ID_TEST,
             "Bağlantımı test et",
@@ -549,13 +581,8 @@ fn show_menu(hwnd: HWND, s: &MenuState) -> usize {
         }
         item(menu, MF_STRING, ID_LOG, "Günlüğü aç");
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-        if s.installed {
-            item(menu, MF_STRING, ID_UNINSTALL, "Kaldır...");
-        }
         item(menu, MF_STRING, ID_EXIT, "Çıkış");
-        if !s.testing {
-            SetMenuDefaultItem(menu, ID_TOGGLE as u32, 0);
-        }
+        SetMenuDefaultItem(menu, ID_PANEL as u32, 0);
 
         let mut pt = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pt);
@@ -589,8 +616,21 @@ fn open_releases_page() {
     }
 }
 
+fn show_panel(hwnd: HWND) {
+    if let Err(e) = panel::show(hwnd) {
+        error!("pencere açılamadı: {e:#}");
+        message_box(
+            &format!(
+                "Pencere açılamadı:\n\n{e:#}\n\nSimgeye sağ tıklayıp menüyü kullanabilirsiniz."
+            ),
+            true,
+        );
+    }
+}
+
 fn handle_command(hwnd: HWND, cmd: usize) {
     match cmd {
+        ID_PANEL => show_panel(hwnd),
         ID_PROFILE_BASE.. => {
             let Some(&p) = PresetName::ALL.get(cmd - ID_PROFILE_BASE) else {
                 return;
@@ -626,6 +666,29 @@ fn handle_command(hwnd: HWND, cmd: usize) {
             }
             if let Some(Err(e)) = with_app(App::begin_test) {
                 message_box(&format!("Test başlatılamadı:\n\n{e:#}"), true);
+            }
+        }
+        ID_HOTSPOT => {
+            let r = with_app(|a| {
+                if a.testing || a.profile.is_none() {
+                    return Ok(None);
+                }
+                a.toggle_hotspot().map(Some)
+            });
+            match r {
+                Some(Ok(Some(on))) => {
+                    let text = if on {
+                        "Açık. Telefonun hotspot'una yeniden bağlanın."
+                    } else {
+                        "Kapalı."
+                    };
+                    with_app(|a| a.balloon("Hotspot modu", text, false));
+                }
+                Some(Err(e)) => {
+                    error!("hotspot modu değiştirilemedi: {e:#}");
+                    message_box(&format!("Hotspot modu değiştirilemedi:\n\n{e:#}"), true);
+                }
+                _ => {}
             }
         }
         ID_UPDATE => open_releases_page(),
@@ -686,22 +749,12 @@ fn handle_command(hwnd: HWND, cmd: usize) {
                 }
             }
         }
-        ID_INSTALL | ID_UNINSTALL => {
-            if cmd == ID_UNINSTALL
-                && ask("Kapıkulu bilgisayardan kaldırılsın mı?", false) != Answer::Yes
-            {
-                return;
-            }
+        ID_INSTALL => {
             // İşi yeni bir kopyaya bırakıp kapanıyoruz; o kopya bizim kapanmamızı
-            // bekleyip dosyaları kopyalıyor ya da siliyor.
-            let args: &[&str] = if cmd == ID_INSTALL {
-                &["--install"]
-            } else {
-                &["--uninstall", "--yes"]
-            };
+            // bekleyip dosyaları kopyalıyor.
             match exe_path().and_then(|exe| {
                 std::process::Command::new(exe)
-                    .args(args)
+                    .arg("--install")
                     .spawn()
                     .context("başlatılamadı")
             }) {
@@ -729,11 +782,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if with_app(|a| std::mem::take(&mut a.update_balloon)) == Some(true) {
                     open_releases_page();
                 }
-            } else if matches!(ev, WM_LBUTTONUP | WM_RBUTTONUP | WM_CONTEXTMENU)
+            } else if ev == WM_LBUTTONUP {
+                show_panel(hwnd);
+            } else if matches!(ev, WM_RBUTTONUP | WM_CONTEXTMENU)
                 && let Some(state) = with_app(|a| a.menu_state())
             {
                 let cmd = show_menu(hwnd, &state);
                 handle_command(hwnd, cmd);
+                panel::refresh();
             }
             0
         }
@@ -755,6 +811,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if let Some(tag) = UPDATE_TAG.lock().ok().and_then(|mut g| g.take()) {
                 with_app(|a| a.on_update(tag));
             }
+            0
+        }
+        WM_SHOW_PANEL => {
+            show_panel(hwnd);
             0
         }
         WM_ENDSESSION => {
@@ -785,18 +845,24 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     }
 }
 
+/// Menüden seçilen profil ve kayıtlı hotspot ayarıyla çalışma ayarları.
+fn preset_config(p: PresetName, verbose: bool) -> Config {
+    Config {
+        verbose,
+        hotspot: settings::hotspot(),
+        ..Profile::Preset(p).config()
+    }
+}
+
 /// Argüman yoksa kayıtlı profil (yoksa `turkey`). Sadece `-v` verildiyse de
 /// profil kullanılıyor; günlüğü ayrıntılı tutmak ayarı değiştirmesin.
-fn parse_config() -> Result<(Config, Vec<String>, Option<PresetName>)> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+fn parse_config(args: Vec<String>) -> Result<(Config, Vec<String>, Option<PresetName>)> {
     let only_verbose = args.iter().all(|a| a == "-v" || a == "--verbose");
     if only_verbose {
         let p = settings::profile().unwrap_or(PresetName::Turkey);
-        let mut cfg = Profile::Preset(p).config();
-        cfg.verbose = !args.is_empty();
-        return Ok((cfg, args, Some(p)));
+        return Ok((preset_config(p, !args.is_empty()), args, Some(p)));
     }
-    let opts = TrayCli::try_parse()
+    let opts = TrayCli::try_parse_from(std::iter::once("kapikulu-tray".into()).chain(args.clone()))
         .map_err(|e| anyhow::anyhow!("{e}"))?
         .opts;
     let cfg = Config::from_opts(&opts).map_err(anyhow::Error::msg)?;
@@ -846,6 +912,35 @@ fn single_instance() -> bool {
     unsafe {
         let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
         !(h.is_null() || GetLastError() == ERROR_ALREADY_EXISTS)
+    }
+}
+
+/// Çalışan kopyaya penceresini açtırır. Bulunamazsa `false`.
+fn show_running_instance() -> bool {
+    let class = wide(CLASS_NAME);
+    // SAFETY: dize null ile bitiyor; mesajın parametresi yok.
+    unsafe {
+        let hwnd = FindWindowW(class.as_ptr(), std::ptr::null());
+        if hwnd.is_null() {
+            return false;
+        }
+        // Şu an önde olan biziz; pencereyi öne getirme hakkını ona veriyoruz.
+        AllowSetForegroundWindow(ASFW_ANY);
+        PostMessageW(hwnd, WM_SHOW_PANEL, 0, 0) != 0
+    }
+}
+
+/// Program kapanana kadar gelen mesajları dağıtır.
+fn message_loop() {
+    // SAFETY: standart mesaj döngüsü.
+    unsafe {
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            if !panel::dialog_message(&msg) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
     }
 }
 
@@ -906,7 +1001,9 @@ fn create_window() -> Result<HWND> {
 pub fn run() -> Result<()> {
     let exe = exe_path()?;
     let log_path = exe.with_file_name("kapikulu-tray.log");
-    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let mut raw: Vec<String> = std::env::args().skip(1).collect();
+    let tray_only = raw.iter().any(|a| a == TRAY_ONLY);
+    raw.retain(|a| a != TRAY_ONLY);
     let verbose = raw.iter().any(|a| a == "-v" || a == "--verbose");
     // Günlük açılmasa da çalışmaya devam edebiliriz.
     let _ = logging::init_file(&log_path, verbose);
@@ -917,6 +1014,10 @@ pub fn run() -> Result<()> {
         let update = std::env::var("KAPIKULU_WIZARD_UPDATE").ok();
         info!("önizleme sonucu: {:?}", wizard::run(update, true));
         return Ok(());
+    }
+    #[cfg(debug_assertions)]
+    if raw.first().map(String::as_str) == Some("--panel-preview") {
+        return panel::preview();
     }
     if !capture::is_elevated() {
         bail!("Yönetici yetkisi gerekli. Exe'ye sağ tıklayıp 'Yönetici olarak çalıştır' deyin.");
@@ -934,11 +1035,15 @@ pub fn run() -> Result<()> {
     }
     let installed = crate::install::running_installed();
     // Zip'ten argümansız açıldıysa önce kurulum öner.
-    if raw.is_empty() && !installed && !setup::offer_install()? {
+    if raw.is_empty() && !tray_only && !installed && !setup::offer_install()? {
         return Ok(());
     }
-    let (cfg, args, profile) = parse_config()?;
+    let plain = raw.is_empty();
+    let (cfg, args, profile) = parse_config(raw)?;
     if !single_instance() {
+        if tray_only || (plain && show_running_instance()) {
+            return Ok(());
+        }
         message_box(
             "Kapıkulu zaten çalışıyor.\nSaatin yanındaki simgeye tıklayarak yönetebilirsiniz.",
             false,
@@ -969,6 +1074,9 @@ pub fn run() -> Result<()> {
     APP.with(|a| *a.borrow_mut() = Some(app));
     spawn_update_check(hwnd);
 
+    if !tray_only {
+        show_panel(hwnd);
+    }
     let started = with_app(App::start);
     match started {
         Some(Ok(())) => {
@@ -984,7 +1092,7 @@ pub fn run() -> Result<()> {
             error!("başlatılamadı: {e:#}");
             message_box(
                 &format!(
-                    "Kapıkulu başlatılamadı:\n\n{e:#}\n\nSimge tepside duruyor; menüden \"Etkin\" ile tekrar deneyebilirsiniz."
+                    "Kapıkulu başlatılamadı:\n\n{e:#}\n\nSimge tepside duruyor; oradan tekrar deneyebilirsiniz."
                 ),
                 true,
             );
@@ -992,14 +1100,7 @@ pub fn run() -> Result<()> {
         None => {}
     }
 
-    // SAFETY: standart mesaj döngüsü.
-    unsafe {
-        let mut msg: MSG = std::mem::zeroed();
-        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
+    message_loop();
 
     // Çıkarken motoru durdur, simgeyi kaldır, kaynakları bırak.
     APP.with(|a| {

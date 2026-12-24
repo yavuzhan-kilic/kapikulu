@@ -38,13 +38,15 @@ açılan pencerede "Güncelle"ye bas.
 
 KULLANIM
 --------
-Simgeye tıklayınca menü açılır:
+Simgeye tıklayınca Kapıkulu penceresi açılır. Pencereyi kapatmak programı
+durdurmaz, simge saatin yanında kalır. Simgeye sağ tıklayınca aynı
+seçenekler menü olarak açılır:
   Etkin               : açar/kapatır (yeşil = açık, gri = kapalı)
   Ayar                : Türkiye (önerilen), Hafif ya da Güçlü
+  Hotspot modu        : telefonun hotspot'unu kullanırken aç
   Bağlantımı test et  : ayarları tek tek dener, en iyisini seçer
   Windows ile başlat  : bilgisayar açılınca kendiliğinden başlar
   Günlüğü aç          : sorun olursa buradaki yazılar işe yarar
-  Kaldır              : Kapıkulu'yu bilgisayardan siler
   Çıkış               : programı kapatır
 
 Kapattıktan sonra tekrar açmak için masaüstündeki ya da Başlat
@@ -76,10 +78,8 @@ Sonra zip'teki kapikulu-tray.exe ile tekrar kur.
 
 KALDIRMA
 --------
-İki yoldan biri:
-  - Simgenin menüsünden "Kaldır".
-  - Windows Ayarları -> Uygulamalar -> Yüklü uygulamalar -> Kapıkulu
-    -> Kaldır.
+Windows Ayarları -> Uygulamalar -> Yüklü uygulamalar -> Kapıkulu
+-> Kaldır.
 Program, kısayollar, otomatik başlatma ve seçilen ayar tamamen silinir.
 
 

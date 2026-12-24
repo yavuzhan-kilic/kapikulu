@@ -109,7 +109,7 @@ Kurmadan denemek için sihirbazın ilk sayfasında **Kurmadan çalıştır**'a b
 Çalışan eski sürüm kapatılır, dosyalar değiştirilir. Masaüstü kısayolu ve otomatik başlatma ayarı mevcut
 durumuyla gelir.
 
-**Kaldırma:** Simge menüsünden **Kaldır...** ya da Windows Ayarları → Uygulamalar → Kapıkulu → **Kaldır**. Program,
+**Kaldırma:** Windows Ayarları → Uygulamalar → Kapıkulu → **Kaldır**. Program,
 kısayollar, otomatik başlatma görevi, varsa servis ve kurulum klasörü silinir.
 
 > **Neden Program Files?** Kapıkulu yönetici yetkisiyle çalışır. Otomatik başlatılan exe herkesin yazabildiği bir
@@ -122,10 +122,15 @@ Siyah pencere açılmaz. Saatin yanında yeşil bir kapı simgesi belirir. Simge
 olabilir; sürükleyip görev çubuğuna bırakabilirsiniz.
 
 - **Yeşil simge:** Kapıkulu etkin. **Gri simge:** Kapıkulu durduruldu.
-- Simgeye tıklayınca açılan menü:
+- Simgeye tıklayınca Kapıkulu penceresi açılır: açma/kapama, profil, hotspot modu, Windows ile başlatma, bağlantı testi
+  ve günlük. Pencereyi kapatmak Kapıkulu'yu durdurmaz, simge saatin yanında kalır. Kısayoldan açınca pencere de gelir,
+  bilgisayar açılınca sadece simge gelir. Pencere Windows'un açık/koyu temasına uyar.
+- Aynı seçenekler simgeye sağ tıklayınca açılan menüde de var:
   - **Etkin:** Kapıkulu'yu açar veya kapatır.
   - **Ayar:** Türkiye (önerilen), Hafif veya Güçlü profilini seçer (bkz. [Profiller](#profiller)).
     Seçim `HKLM\SOFTWARE\Kapikulu` altına kaydedilir, sonraki açılışta da kullanılır.
+  - **Hotspot modu:** Telefonun hotspot'una bağlıyken paketlerin TTL'ini telefonunkilerle aynı yapar
+    (bkz. [Hotspot modu](#hotspot-modu)). Seçim hatırlanır.
   - **Bağlantımı test et:** Önce Kapıkulu kapalıyken, sonra her profille birkaç saniye çalışarak google, youtube,
     github, wikipedia ve discord'a bağlanmayı dener. En çok siteyi açan profili seçip kaydeder. Test yarım dakika
     kadar sürer; bu sırada bağlantı birkaç kez kısa süre kesilebilir.
@@ -133,11 +138,10 @@ olabilir; sürükleyip görev çubuğuna bırakabilirsiniz.
   - **Windows ile başlat:** Oturum açınca otomatik başlatır. Görev Zamanlayıcı'ya `Kapikulu` adlı bir görev
     ekler; görev her seferinde yönetici izni sormaz. Kurulmamış kopyada bunun yerine **Bilgisayara kur...** görünür.
   - **Günlüğü aç:** `kapikulu-tray.log` dosyasını açar.
-  - **Kaldır...:** Kapıkulu'yu bilgisayardan siler (yalnızca kurulu kopyada).
   - **Çıkış:** Kapıkulu'yu kapatır.
 - Argüman verilmezse menüden seçilen profille (ilk açılışta `--preset turkey`) çalışır. Başka ayar için
   `kapikulu.exe` ile aynı seçenekleri verebilirsiniz. Bir kısayolun "Hedef" alanına yazabilirsiniz, örneğin:
-  `kapikulu-tray.exe -9 -v`. Bu durumda menüdeki **Ayar** ve **Bağlantımı test et** kapalı olur.
+  `kapikulu-tray.exe -9 -v`. Bu durumda menüdeki **Ayar**, **Hotspot modu** ve **Bağlantımı test et** kapalı olur.
   "Windows ile başlat" açılırken o anki seçenekler kaydedilir.
 - Açılıştan 15 saniye sonra `api.github.com`'a bir istek atıp yeni sürüm olup olmadığına bakar (ağ yoksa
   5 dakikada bir tekrar dener). Yeni sürüm varsa bildirim gösterir; kendiliğinden bir şey indirmez veya kurmaz.
@@ -270,12 +274,27 @@ DNS sunucusunu başka bir sunucuyla değiştirmek için `--preset turkey --dns-a
 | `--no-doh` | Profildeki DoH'u kapat (DoH sunucularını engelleyen ağlar için) |
 | `--dns-addr IP`, `--dns-port P` | IPv4 DNS yönlendirme (`--doh` ile birlikte verilirse DoH'un yedeği) |
 | `--dnsv6-addr IP`, `--dnsv6-port P` | IPv6 DNS yönlendirme |
+| `--hotspot` | Çıkan paketlerin TTL'ini 65 yap (bkz. [Hotspot modu](#hotspot-modu)) |
 | `--preset turkey\|hafif\|guclu` | Hazır ayar (bkz. [Profiller](#profiller)) |
 | `--blacklist DOSYA` | Yalnızca listedeki alan adlarına uygula |
 | `-v`, `--verbose` | Hangi pakete hangi tekniğin uygulandığını yazdır |
 | `--print-filter` | WinDivert filtresini yazdır ve çık |
 
 Not: Yardım metni Türkçedir, ancak clap'in bazı ayrıştırma hata mesajları İngilizce kalabilir.
+
+## Hotspot modu
+
+Telefonun kendi paketleri 64 TTL ile çıkar. Hotspot'a bağlı bilgisayarın paketleri telefondan geçerken TTL'i bir azalır:
+Windows'ta 127, Linux'ta 63 olur ve hotspot kullanıldığı buradan anlaşılabilir. Hotspot modu TTL'i 65 yapar, paketler
+telefondan 64 olarak çıkar. Varsayılan olarak kapalıdır; tepsi menüsünden, Linux arayüzünden ya da `--hotspot` ile açılır.
+
+- Kullandığınız internet yine paketinizden düşer.
+- **İşe yarayacağı garanti edilmez.** Hotspot başka yollarla da anlaşılabilir. Hattınızın hotspot koşullarına bakın.
+- Windows'ta sistemin varsayılan TTL'i değiştirilir, Kapıkulu kapanınca eski değer geri konur. Paketler tek tek
+  işlenmediği için hızı etkilemez. Açtıktan sonra hotspot'a yeniden bağlanın; eski bağlantılar eski değerle sürebilir.
+- Linux'ta Kapıkulu'nun nftables tablosuna kural eklenir, tabloyla birlikte silinir.
+- Sahte paketlerin TTL'i değişmez.
+- Windows'ta telefon IPv6 için kendi TTL değerini bildirirse o değer geçerli olur; mod o zaman sadece IPv4'te çalışır.
 
 ## Teknikler nasıl çalışır
 
@@ -356,7 +375,7 @@ paketlerin sistemden nasıl alındığı:
 | QUIC engeli | Paket döngüsünde | Doğrudan nftables: `udp dport 443 drop` |
 | DNS yönlendirme (Yandex 1253) | Paket döngüsünde | nftables `dnat` kuralı (127.0.0.53'teki yerel resolved'a dokunmaz) |
 | Şifreli DNS (`--doh`) | DNS over HTTPS (enjeksiyon) | systemd-resolved'a DNS over TLS ayarı (`/run/systemd/resolved.conf.d/kapikulu.conf`) |
-| Arayüz | Tepsi simgesi | GTK 4 penceresi (uygulama menüsünde "Kapıkulu") |
+| Arayüz | Pencere ve tepsi simgesi | GTK 4 penceresi (uygulama menüsünde "Kapıkulu") |
 | Açılışta başlatma | Görev Zamanlayıcı / Windows servisi | systemd servisi |
 
 Kapıkulu kapanınca nftables tablosu ve resolved ayarı silinir. Beklenmedik şekilde ölse bile kurallarda
@@ -386,7 +405,7 @@ sudo apt install ./target/debian/kapikulu_*.deb
 
 ### Arayüz
 
-Uygulama menüsünden **Kapıkulu**'yu açın (ya da `kapikulu-gui`). Açma/kapama, profil, şifreli DNS, açılışta başlatma ve
+Uygulama menüsünden **Kapıkulu**'yu açın (ya da `kapikulu-gui`). Açma/kapama, profil, şifreli DNS, hotspot modu, açılışta başlatma ve
 günlük tek pencerede. Pencere yönetici olarak çalışmaz; değişiklik yaparken sistem şifrenizi sorar. Pencereyi kapatmak
 Kapıkulu'yu durdurmaz, arka planda servis olarak çalışmaya devam eder.
 

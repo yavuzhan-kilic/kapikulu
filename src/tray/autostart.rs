@@ -33,7 +33,10 @@ pub fn is_enabled() -> bool {
 
 pub fn enable(exe: &Path, args: &[String]) -> Result<()> {
     let user = current_user().context("kullanıcı adı bulunamadı")?;
-    let xml = task_xml(&exe.to_string_lossy(), &join_args(args), &user);
+    // Bilgisayar açılınca pencere çıkmasın, simge yeter.
+    let mut args = args.to_vec();
+    args.push(super::TRAY_ONLY.into());
+    let xml = task_xml(&exe.to_string_lossy(), &join_args(&args), &user);
     // Görev XML'i BOM'lu UTF-16 olmak zorunda.
     let mut bytes = vec![0xFF, 0xFE];
     bytes.extend(xml.encode_utf16().flat_map(u16::to_le_bytes));

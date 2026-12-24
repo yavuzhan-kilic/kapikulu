@@ -18,6 +18,12 @@ pub use crate::icon_art::{GRAY, GREEN};
 pub fn create(rgb: [u8; 3]) -> HICON {
     // SAFETY: düz Win32 çağrısı.
     let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.clamp(16, 256);
+    create_sized(size, rgb)
+}
+
+/// Verilen boyutta (piksel) bir HICON üretir. Olmazsa null döner.
+pub fn create_sized(size: i32, rgb: [u8; 3]) -> HICON {
+    let size = size.clamp(16, 256);
     let px = pixels(size as usize, rgb);
     // SAFETY: BITMAPINFO düzgün dolduruluyor, DIB belleğine tam px.len() bayt
     // yazıyoruz. CreateIconIndirect bitmap'leri kopyaladıktan sonra onları
