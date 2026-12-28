@@ -1,0 +1,4 @@
+# Visual C++ çalışma zamanı exe'nin içine gömülsün. Yoksa program, o paketin
+# kurulu olmadığı bilgisayarlarda "VCRUNTIME140.dll bulunamadı" deyip açılmıyor.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

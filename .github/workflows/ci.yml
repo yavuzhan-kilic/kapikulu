@@ -134,3 +134,24 @@ jobs:
         run: cargo clippy --all-targets --all-features -- -D warnings
       - name: Testler
         run: cargo test --all-features
+      # Dosyaların resmi sürümle aynı olduğunu dist/zip-yap.ps1 denetliyor.
+      - name: WinDivert'i indir
+        run: |
+          $u = 'https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip'
+          Invoke-WebRequest $u -OutFile "$env:RUNNER_TEMP\wd.zip"
+          Expand-Archive "$env:RUNNER_TEMP\wd.zip" "$env:RUNNER_TEMP\wd"
+          "WD=$env:RUNNER_TEMP\wd\WinDivert-2.2.2-A\x64" >> $env:GITHUB_ENV
+      - name: Filtreleri WinDivert ile doğrula
+        run: |
+          $env:PATH = "$env:WD;$env:PATH"
+          cargo test --all-features windivert_accepts -- --ignored
+      - name: Release derlemesi ve zip
+        run: |
+          cargo build --release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./dist/zip-yap.ps1 -WinDivert $env:WD
+      # Release'e eklenecek Kapikulu.zip bunun içinde (GitHub bir kat daha zipliyor).
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kapikulu-windows
+          path: target/Kapikulu.zip

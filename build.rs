@@ -1,7 +1,8 @@
 //! Derleme betiği. Üç iş yapıyor:
 //! 1. Yönetici izni isteyen `kapikulu.manifest` dosyasını exe'ye gömüyor.
 //! 2. Simgeyi, sürüm bilgisini ve kurulum sihirbazının sayfalarını exe'lere ekliyor.
-//! 3. WinDivert dosyalarını `vendor/windivert/<mimari>/` klasöründen (ya da¦   `WINDIVERT_PATH`'ten) alıp exe'nin yanına kopyalıyor.
+//! 3. WinDivert dosyalarını `vendor/windivert/<mimari>/` klasöründen (ya da
+//!    `WINDIVERT_PATH`'ten) alıp exe'nin yanına kopyalıyor.
 
 use std::env;
 use std::fs;
@@ -17,6 +18,7 @@ fn main() {
     }
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     embed_manifest(&root);
+    harden_exe();
     embed_resources();
     copy_windivert(&root);
 }
@@ -173,6 +175,27 @@ fn embed_manifest(root: &Path) {
         manifest.display()
     );
     println!("cargo:rustc-link-arg-bins=/MANIFESTUAC:NO");
+}
+
+/// Exe'nin güvenli ve tek başına açılabilmesi için bağlayıcı ayarları.
+fn harden_exe() {
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
+        return;
+    }
+    // Windows normalde DLL'leri önce exe'nin klasöründe arıyor. İndirilenler'e
+    // konmuş sahte bir winhttp.dll yönetici yetkisiyle yüklenmesin: bağlı
+    // olduğumuz DLL'ler sadece System32'den gelsin (LOAD_LIBRARY_SEARCH_SYSTEM32).
+    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+
+    // RUSTFLAGS ortam değişkeni .cargo/config.toml'daki ayarı ezebiliyor.
+    let features = env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default();
+    if env::var("PROFILE").as_deref() == Ok("release")
+        && !features.split(',').any(|f| f == "crt-static")
+    {
+        println!(
+            "cargo:warning=crt-static kapalı: exe, Visual C++ paketi kurulu olmayan bilgisayarda açılmaz"
+        );
+    }
 }
 
 fn copy_windivert(root: &Path) {
