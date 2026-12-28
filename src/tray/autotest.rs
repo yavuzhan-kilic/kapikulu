@@ -165,7 +165,7 @@ pub fn summary(r: &Report) -> String {
             }
         }
         None => s.push_str(
-            "\nHiçbir ayarla site açılamadı. İnternet bağlantını kontrol et; \
+            "\nHiçbir ayarla site açılamadı. İnternet bağlantınızı kontrol edin; \
              ayar değiştirilmedi.",
         ),
     }

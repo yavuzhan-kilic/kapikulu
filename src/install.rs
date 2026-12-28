@@ -7,7 +7,7 @@
 //! yönetici yetkisi kazanabilirdi. Program Files'a sadece yöneticiler yazabiliyor.
 
 use std::ffi::OsString;
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::ffi::OsStringExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -26,6 +26,8 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::core::GUID;
 
+use crate::systool::wide;
+
 /// Kurulum klasörünün adı (Program Files altında).
 pub const DIR_NAME: &str = "Kapikulu";
 /// Kopyalanan dosyalar: (ad, zorunlu mu).
@@ -35,18 +37,11 @@ pub const FILES: &[(&str, bool)] = &[
     ("WinDivert.dll", true),
     ("WinDivert64.sys", true),
     ("BENIOKU.txt", false),
+    ("WinDivert-LISANS.txt", false),
 ];
 const UNINSTALL_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Kapikulu";
 const SHORTCUT_NAME: &str = "Kapıkulu.lnk";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
-    s.encode_wide().chain(Some(0)).collect()
-}
-
-fn wstr(s: &str) -> Vec<u16> {
-    wide(s.as_ref())
-}
 
 /// Windows'un bilinen bir klasörünün yolu. Ortam değişkenine değil Windows'un
 /// kendisine soruyoruz.
@@ -86,7 +81,7 @@ pub fn installed_exe() -> Option<PathBuf> {
     install_dir().map(|d| d.join("kapikulu-tray.exe"))
 }
 
-fn norm(p: &Path) -> String {
+pub(crate) fn norm(p: &Path) -> String {
     // canonicalize "\\?\" önekli yol döndürüyor; karşılaştırma için atıyoruz.
     let c = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let s = c.to_string_lossy().to_lowercase();
@@ -129,7 +124,7 @@ pub fn installed_version() -> Option<String> {
     if !installed_exe().is_some_and(|p| p.exists()) {
         return None;
     }
-    let (key, val) = (wstr(UNINSTALL_KEY), wstr("DisplayVersion"));
+    let (key, val) = (wide(UNINSTALL_KEY), wide("DisplayVersion"));
     let mut buf = [0u16; 64];
     let mut size = (buf.len() * 2) as u32;
     // SAFETY: tampon ve boyutu doğru veriliyor.
@@ -151,10 +146,37 @@ pub fn installed_version() -> Option<String> {
     Some(String::from_utf16_lossy(&buf[..n]))
 }
 
-/// Dosyaları `src_dir`'den kurulum klasörüne kopyalar. Dosya kilitliyse
-/// (program yeni kapandıysa sürücü dosyası bir süre kilitli kalabiliyor)
-/// birkaç kez dener; içerik zaten aynıysa kopyalamaz. `progress` her dosyadan
-/// önce (sıra, toplam, ad) ile çağrılıyor.
+/// Dosya kilitliyse (program yeni kapandıysa bir süre öyle kalabiliyor) kaç kez,
+/// yarım saniye arayla denensin.
+const LOCK_TRIES: u32 = if cfg!(test) { 1 } else { 20 };
+
+fn retry(what: &str, mut f: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match f() {
+            Err(e) if tries < LOCK_TRIES => {
+                tries += 1;
+                tracing::debug!("{what} yazılamadı ({e}), tekrar denenecek");
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            r => return r,
+        }
+    }
+}
+
+/// Dosya yazmaya açılabiliyor mu? Çalışan bir exe açılamıyor. Dosya henüz
+/// yoksa sorun yok.
+fn check_writable(p: &Path) -> std::io::Result<()> {
+    match std::fs::OpenOptions::new().write(true).open(p) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Dosyaları `src_dir`'den kurulum klasörüne kopyalar, içeriği zaten aynı
+/// olanları atlar. Yazmaya başlamadan önce hepsinin yazılabildiğine bakıyoruz:
+/// biri kilitliyse hiçbirine dokunmadan duruyoruz, yeni ve eski dosyalar
+/// karışmıyor. `progress` her dosyadan önce (sıra, toplam, ad) ile çağrılıyor.
 pub fn copy_files(
     src_dir: &Path,
     dest: &Path,
@@ -162,13 +184,13 @@ pub fn copy_files(
 ) -> Result<u64> {
     std::fs::create_dir_all(dest).with_context(|| format!("{} oluşturulamadı", dest.display()))?;
     let mut total = 0;
-    for (i, (name, required)) in FILES.iter().enumerate() {
-        progress(i, FILES.len(), name);
+    let mut changed = Vec::new();
+    for (name, required) in FILES {
         let src = src_dir.join(name);
         if !src.exists() {
             if *required {
                 bail!(
-                    "{name} bulunamadı. Zip'teki bütün dosyaları aynı klasöre çıkardığından emin ol."
+                    "{name} bulunamadı. Zip'teki bütün dosyaları aynı klasöre çıkardığınızdan emin olun."
                 );
             }
             continue;
@@ -176,27 +198,27 @@ pub fn copy_files(
         let dst = dest.join(name);
         let data = std::fs::read(&src).with_context(|| format!("{name} okunamadı"))?;
         total += data.len() as u64;
-        if std::fs::read(&dst).is_ok_and(|old| old == data) {
-            continue;
+        if !std::fs::read(&dst).is_ok_and(|old| old == data) {
+            changed.push((name, dst, data));
         }
-        let mut tries = 0;
-        loop {
-            match std::fs::write(&dst, &data) {
-                Ok(()) => break,
-                Err(e) if tries < 20 => {
-                    tries += 1;
-                    tracing::debug!("{name} yazılamadı ({e}), tekrar denenecek");
-                    std::thread::sleep(Duration::from_millis(500));
-                }
-                Err(e) => return Err(e).with_context(|| format!("{name} kopyalanamadı")),
-            }
-        }
+    }
+    for (name, dst, _) in &changed {
+        retry(name, || check_writable(dst)).with_context(|| {
+            format!(
+                "{name} kullanımda. Çalışan Kapıkulu'yu (komut satırı dahil) kapatıp tekrar deneyin"
+            )
+        })?;
+    }
+    for (i, (name, dst, data)) in changed.iter().enumerate() {
+        progress(i, changed.len(), name);
+        retry(name, || std::fs::write(dst, data))
+            .with_context(|| format!("{name} kopyalanamadı"))?;
     }
     Ok(total)
 }
 
 fn set_sz(key: HKEY, name: &str, value: &str) {
-    let (n, v) = (wstr(name), wstr(value));
+    let (n, v) = (wide(name), wide(value));
     // SAFETY: anahtar açık, veri null ile biten UTF-16.
     unsafe {
         RegSetValueExW(
@@ -211,7 +233,7 @@ fn set_sz(key: HKEY, name: &str, value: &str) {
 }
 
 fn set_dword(key: HKEY, name: &str, value: u32) {
-    let n = wstr(name);
+    let n = wide(name);
     let v = value.to_le_bytes();
     // SAFETY: anahtar açık, veri 4 bayt.
     unsafe {
@@ -223,7 +245,7 @@ fn set_dword(key: HKEY, name: &str, value: u32) {
 pub fn register(dir: &Path, size_bytes: u64) -> Result<()> {
     let exe = dir.join("kapikulu-tray.exe");
     let exe_q = format!("\"{}\"", exe.display());
-    let k = wstr(UNINSTALL_KEY);
+    let k = wide(UNINSTALL_KEY);
     let mut key: HKEY = std::ptr::null_mut();
     // SAFETY: çıktı tutamacı yerel değişkene yazılıyor, sonra kapatılıyor.
     let r = unsafe {
@@ -262,7 +284,7 @@ pub fn register(dir: &Path, size_bytes: u64) -> Result<()> {
 }
 
 pub fn unregister() {
-    let k = wstr(UNINSTALL_KEY);
+    let k = wide(UNINSTALL_KEY);
     // SAFETY: düz Win32 çağrısı; anahtar yoksa hata döner, sorun değil.
     unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, k.as_ptr()) };
 }
@@ -428,6 +450,39 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), "tamam");
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(powershell("exit 3", true).is_err());
+    }
+
+    #[test]
+    fn locked_file_stops_copy_before_anything_changes() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("kapikulu-kopya-{}", std::process::id()));
+        let (src, dst) = (dir.join("yeni"), dir.join("eski"));
+        let _ = std::fs::remove_dir_all(&dir);
+        for d in [&src, &dst] {
+            std::fs::create_dir_all(d).unwrap();
+            for (name, _) in FILES {
+                std::fs::write(d.join(name), d.display().to_string()).unwrap();
+            }
+        }
+        let read = |name: &str| std::fs::read_to_string(dst.join(name)).unwrap();
+        // Servis kapikulu.exe'yi kullanıyor: başka hiçbir dosya değişmemeli.
+        let locked = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1) // sadece okumaya izin (FILE_SHARE_READ)
+            .open(dst.join("kapikulu.exe"))
+            .unwrap();
+        let e = copy_files(&src, &dst, &mut |_, _, _| {}).unwrap_err();
+        assert!(
+            format!("{e:#}").contains("kapikulu.exe kullanımda"),
+            "{e:#}"
+        );
+        assert_eq!(read("kapikulu-tray.exe"), dst.display().to_string());
+        drop(locked);
+        copy_files(&src, &dst, &mut |_, _, _| {}).unwrap();
+        for (name, _) in FILES {
+            assert_eq!(read(name), src.display().to_string());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

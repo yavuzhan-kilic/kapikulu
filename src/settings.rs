@@ -14,14 +14,11 @@ use windows_sys::Win32::System::Registry::{
 };
 
 use crate::config::PresetName;
+use crate::systool::wide;
 
 const KEY: &str = r"SOFTWARE\Kapikulu";
 const PROFILE: &str = "Profil";
 const HOTSPOT: &str = "Hotspot";
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
-}
 
 fn get_string(name: &str) -> Option<String> {
     let (k, v) = (wide(KEY), wide(name));

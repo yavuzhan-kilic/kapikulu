@@ -6,11 +6,12 @@
 
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::fmt;
-use std::os::windows::ffi::OsStrExt;
 use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+use crate::systool::wide;
 
 pub const LAYER_NETWORK: u32 = 0;
 const SHUTDOWN_RECV: u32 = 0x1;
@@ -154,10 +155,6 @@ fn open_error_message(code: u32) -> String {
 
 static API: OnceLock<Result<Api, Error>> = OnceLock::new();
 
-fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
-    s.encode_wide().chain(std::iter::once(0)).collect()
-}
-
 fn load() -> Result<&'static Api, Error> {
     let r = API.get_or_init(|| {
         // DLL'i sadece exe'nin yanından, tam yoluyla yüklüyoruz. Windows'un
@@ -171,7 +168,7 @@ fn load() -> Result<&'static Api, Error> {
             let p = dir.join("WinDivert.dll");
             if p.exists() {
                 // SAFETY: null ile biten geniş dize veriyoruz.
-                module = unsafe { LoadLibraryW(wide(p.as_os_str()).as_ptr()) };
+                module = unsafe { LoadLibraryW(wide(&p).as_ptr()) };
                 if module.is_null() {
                     // SAFETY: düz Win32 çağrısı.
                     code = unsafe { GetLastError() };
@@ -182,7 +179,7 @@ fn load() -> Result<&'static Api, Error> {
             // Sadece testlerde: test exe'si başka klasörde olduğu için DLL'i
             // PATH'ten buluyoruz (bkz. filter.rs'deki `--ignored` test).
             // SAFETY: null ile biten geniş dize.
-            module = unsafe { LoadLibraryW(wide("WinDivert.dll".as_ref()).as_ptr()) };
+            module = unsafe { LoadLibraryW(wide("WinDivert.dll").as_ptr()) };
         }
         if module.is_null() {
             return Err(Error::DllNotFound(code));
@@ -219,7 +216,8 @@ pub fn compile_filter(filter: &str) -> Result<(), Error> {
     let c = CString::new(filter).map_err(|_| Error::Filter("filtrede NUL karakteri".into()))?;
     let mut err: *const c_char = std::ptr::null();
     let mut pos: u32 = 0;
-    // SAFETY: obj=NULL verince sadece doğrulama yapılıyor. err, WinDivert'in¦statik bir dizesini gösteriyor.
+    // SAFETY: obj=NULL verince sadece doğrulama yapılıyor. err, WinDivert'in
+    // statik bir dizesini gösteriyor.
     let ok = unsafe {
         (api.compile)(
             c.as_ptr(),

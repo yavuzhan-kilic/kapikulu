@@ -52,6 +52,14 @@ pub fn parse(buf: &[u8], ip: &IpHeader) -> Option<TcpHeader> {
     })
 }
 
+pub fn set_src_port(buf: &mut [u8], tcp_offset: usize, port: u16) -> bool {
+    ip::put(buf, tcp_offset, &port.to_be_bytes())
+}
+
+pub fn set_dst_port(buf: &mut [u8], tcp_offset: usize, port: u16) -> bool {
+    ip::put(buf, tcp_offset + 2, &port.to_be_bytes())
+}
+
 /// Sıra numarasını yazar.
 pub fn set_seq(buf: &mut [u8], tcp_offset: usize, seq: u32) -> bool {
     ip::put(buf, tcp_offset + 4, &seq.to_be_bytes())

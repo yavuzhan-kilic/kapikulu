@@ -55,6 +55,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::capture::{self, Engine, ShutdownHandle};
 use crate::config::{Config, PresetName, Profile, RunOpts};
+use crate::systool::wide;
 use crate::{logging, settings};
 
 const APP_NAME: &str = "Kapıkulu";
@@ -116,10 +117,6 @@ static ICON_RETRIES: AtomicU32 = AtomicU32::new(0);
 struct TrayCli {
     #[command(flatten)]
     opts: RunOpts,
-}
-
-pub(crate) fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
 }
 
 /// Metni sabit boyutlu UTF-16 alana sığdığı kadar kopyalar (sonuna null koyar).
@@ -382,6 +379,8 @@ impl App {
             return Ok(());
         }
         self.stop();
+        // Servis çalışıyorsa test motorları açılamaz; baştan söyleyelim.
+        drop(capture::EngineLock::acquire()?);
         let hwnd = self.hwnd as usize;
         let verbose = self.cfg.verbose;
         std::thread::Builder::new()
@@ -732,7 +731,7 @@ fn handle_command(hwnd: HWND, cmd: usize) {
         }
         ID_LOG => {
             if let Some(p) = with_app(|a| a.log_path.clone()) {
-                let (op, file) = (wide("open"), wide(&p.to_string_lossy()));
+                let (op, file) = (wide("open"), wide(&p));
                 // SAFETY: dizeler null ile bitiyor.
                 let r = unsafe {
                     ShellExecuteW(

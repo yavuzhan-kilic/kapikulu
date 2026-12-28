@@ -1,6 +1,7 @@
 //! Windows paket döngüsü: WinDivert'ten al, `Pipeline` ile işle, geri gönder.
 
 mod doh_pool;
+mod lock;
 pub mod windivert;
 
 use std::sync::Arc;
@@ -11,12 +12,14 @@ use tracing::{debug, info, warn};
 
 use super::{filter, load_blacklist};
 use crate::config::Config;
+use crate::dns::DnsRedirect;
 use crate::hoplimit::HopLimit;
 use crate::netwatch::NetWatch;
 use crate::techniques::{Pipeline, Verdict};
 use doh_pool::DohPool;
 use windivert::{Address, Divert, RecvError};
 
+pub use lock::EngineLock;
 pub use windivert::is_elevated;
 
 const MAX_PACKET: usize = 0xFFFF + 40;
@@ -50,6 +53,8 @@ pub struct Engine {
     _netwatch: Option<NetWatch>,
     /// Hotspot modu: sistemin TTL'i; motor durunca eski haline dönüyor.
     _hop_limit: Option<HopLimit>,
+    /// Aynı anda ikinci bir motor çalışmasın.
+    _lock: EngineLock,
 }
 
 /// Filtreyi açar. WinDivert yük eşleştirmesini kabul etmezse daha basit
@@ -72,6 +77,7 @@ fn open(cfg: &Config) -> Result<Divert> {
 impl Engine {
     pub fn new(cfg: Config) -> Result<Engine> {
         let blacklist = load_blacklist(&cfg)?;
+        let lock = EngineLock::acquire()?;
         let divert = open(&cfg)?;
         info!("etkin teknikler: {}", cfg.summary());
         let touches_dns = cfg.doh || cfg.dns_v4.is_some() || cfg.dns_v6.is_some();
@@ -92,6 +98,9 @@ impl Engine {
             None
         };
         let seen = Arc::new(AtomicU64::new(0));
+        if let Some(r) = pipeline.dns_redirect() {
+            probe_tcp_dns(r);
+        }
         let netwatch = if touches_dns {
             let reset_doh = doh.as_ref().map(DohPool::resetter);
             let redirect = pipeline.dns_redirect();
@@ -106,6 +115,7 @@ impl Engine {
                 }
                 if let Some(r) = &redirect {
                     r.reset_health();
+                    probe_tcp_dns(Arc::clone(r));
                 }
                 flush_dns_cache();
             });
@@ -123,6 +133,7 @@ impl Engine {
             seen,
             _netwatch: netwatch,
             _hop_limit: hotspot.then(HopLimit::apply),
+            _lock: lock,
         })
     }
 
@@ -195,6 +206,14 @@ impl Engine {
             );
         }
     }
+}
+
+/// Yedek DNS sunucusunu TCP için arka planda yoklar. Thread açılamazsa sorun
+/// değil, TCP sorguları ağın kendi DNS'inde kalır.
+fn probe_tcp_dns(redirect: Arc<DnsRedirect>) {
+    let _ = std::thread::Builder::new()
+        .name("kapikulu-dns-yokla".into())
+        .spawn(move || redirect.probe_tcp());
 }
 
 /// Windows DNS önbelleğini temizler (`ipconfig /flushdns`, pencere açmadan).

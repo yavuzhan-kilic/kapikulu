@@ -11,7 +11,9 @@
 //!    farklıysa, paket sunucudan değil yoldaki bir cihazdan geliyor demektir.
 //! 2. **IPv4 ID ≤ 0x000F** (sadece 302): Birçok DPI cihazı sahte yönlendirme
 //!    sayfasını 0 ya da çok küçük bir ID ile basıyor. Gerçek bir sunucunun 80.
-//!    porttan bağlantı ortasında böyle bir 302 göndermesi çok nadir.
+//!    porttan bağlantı ortasında böyle bir 302 göndermesi nadir ama oluyor
+//!    (bazı sistemler ID'yi hep 0 yazıyor). O yüzden TTL'i SYN-ACK'inkiyle
+//!    birebir aynıysa paketi gerçek sayıp geçiriyoruz.
 //!
 //! RST'lerde ID kuralını kullanmıyoruz: Linux sunucular RST'yi zaten ID 0 ile
 //! gönderiyor. Eskiden bu kural gerçek RST'leri de düşürüyordu ve bağlantılar
@@ -38,7 +40,10 @@ pub fn check(pkt: &Packet, payload: &[u8], synack_ttl: Option<u8>) -> Option<&'s
     if !is_rst && !is_302 {
         return None;
     }
-    if is_302 && pkt.ip.id.is_some_and(|id| id <= SUSPICIOUS_MAX_ID) {
+    if is_302
+        && pkt.ip.id.is_some_and(|id| id <= SUSPICIOUS_MAX_ID)
+        && synack_ttl != Some(pkt.ip.ttl)
+    {
         return Some("302, IP ID ≤ 0xF");
     }
     if let Some(exp) = synack_ttl
@@ -99,6 +104,10 @@ mod tests {
             1,
         );
         assert_eq!(chk(&p, None), Some("302, IP ID ≤ 0xF"));
+        // TTL SYN-ACK'le birebir aynıysa sunucunun kendi yönlendirmesi: kalmalı.
+        let ttl = Packet::parse(&p).unwrap().ip.ttl;
+        assert!(chk(&p, Some(ttl)).is_none());
+        assert!(chk(&p, Some(ttl - 1)).is_some());
         // Normal 200 yanıtı dokunulmaz
         let p = with_id(
             testutil::ipv4_tcp(

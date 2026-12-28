@@ -1,4 +1,4 @@
-﻿use std::process::ExitCode;
+use std::process::ExitCode;
 
 use anyhow::{Result, bail};
 use clap::Parser;

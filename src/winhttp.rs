@@ -17,6 +17,8 @@ use windows_sys::Win32::Networking::WinHttp::{
     WinHttpSetOption, WinHttpSetTimeouts,
 };
 
+use crate::systool::wide;
+
 /// WinHTTP tutamacı; düşünce kapanıyor.
 struct Handle(*mut c_void);
 
@@ -33,10 +35,6 @@ impl Drop for Handle {
             unsafe { WinHttpCloseHandle(self.0) };
         }
     }
-}
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
 }
 
 fn last_error(what: &str) -> anyhow::Error {

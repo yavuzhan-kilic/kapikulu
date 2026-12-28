@@ -46,18 +46,21 @@ pub fn build(cfg: &Config, payload_match: bool) -> Option<String> {
     if cfg.doh || cfg.dns_v6.is_some() {
         parts.push("(outbound and ipv6 and udp.DstPort == 53)".into());
     }
+    // TCP ile sorulan DNS doğrudan yedek sunucuya yönlendiriliyor.
     if let Some(a) = cfg.dns_v4 {
+        parts.push("(outbound and ip and tcp.DstPort == 53)".into());
         parts.push(format!(
-            "(inbound and ip and ip.SrcAddr == {} and udp.SrcPort == {})",
+            "(inbound and ip and ip.SrcAddr == {} and (udp.SrcPort == {p} or tcp.SrcPort == {p}))",
             a.ip(),
-            a.port()
+            p = a.port()
         ));
     }
     if let Some(a) = cfg.dns_v6 {
+        parts.push("(outbound and ipv6 and tcp.DstPort == 53)".into());
         parts.push(format!(
-            "(inbound and ipv6 and ipv6.SrcAddr == {} and udp.SrcPort == {})",
+            "(inbound and ipv6 and ipv6.SrcAddr == {} and (udp.SrcPort == {p} or tcp.SrcPort == {p}))",
             a.ip(),
-            a.port()
+            p = a.port()
         ));
     }
     if cfg.block_quic {
@@ -122,8 +125,10 @@ mod tests {
             "tcp.DstPort == 443",
             "tcp.Syn and tcp.Ack",
             "tcp.Rst",
-            "ip.SrcAddr == 77.88.8.8 and udp.SrcPort == 1253",
-            "ipv6.SrcAddr == 2a02:6b8::feed:ff and udp.SrcPort == 1253",
+            "ip.SrcAddr == 77.88.8.8 and (udp.SrcPort == 1253 or tcp.SrcPort == 1253)",
+            "ipv6.SrcAddr == 2a02:6b8::feed:ff and (udp.SrcPort == 1253 or tcp.SrcPort == 1253)",
+            "outbound and ip and tcp.DstPort == 53",
+            "outbound and ipv6 and tcp.DstPort == 53",
             "outbound and udp.DstPort == 443",
         ] {
             assert!(f.contains(needle), "{needle} yok: {f}");

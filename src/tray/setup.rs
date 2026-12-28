@@ -84,7 +84,7 @@ pub fn remove_unsafe_leftovers() {
                 "Eski bir Kapıkulu sürümünden kalan şu ayarlar güvenlik nedeniyle kaldırıldı:\n\n{}\n\n\
                  Bu ayarlar, programı herkesin değiştirebileceği bir klasörden yönetici \
                  yetkisiyle başlatıyordu. Kapıkulu'yu kurup \"Windows ile başlat\"ı \
-                 menüden yeniden açabilirsin.",
+                 menüden yeniden açabilirsiniz.",
                 removed.join("\n")
             ),
             false,
@@ -126,6 +126,7 @@ pub fn install_steps(
     let size = if install::running_installed() {
         0
     } else {
+        let _paused = crate::service::pause_for_update()?;
         install::copy_files(src_dir, &dir, &mut |i, n, name| {
             let pct = 10 + (60 * i / n.max(1)) as u32;
             progress(pct, "Dosyalar kopyalanıyor...", name);
@@ -211,7 +212,7 @@ fn offer_install_basic() -> Result<bool> {
         &format!(
             "Kapıkulu bu bilgisayara kurulsun mu?\n\n\
              Program {} klasörüne kurulur, Başlat menüsüne ve masaüstüne kısayol eklenir. \
-             İstediğin zaman Ayarlar → Uygulamalar bölümünden kaldırabilirsin.\n\n\
+             İstediğiniz zaman Ayarlar → Uygulamalar bölümünden kaldırabilirsiniz.\n\n\
              Evet: kur\nHayır: kurmadan bu seferlik çalıştır\nİptal: çık",
             dir.display()
         ),
@@ -233,7 +234,7 @@ fn install_flow_basic(fresh: bool) -> Result<()> {
     let autostart = if fresh {
         ask(
             "Kapıkulu bilgisayar açılınca kendiliğinden başlasın mı?\n\n\
-             Bunu sonradan simgenin menüsündeki \"Windows ile başlat\" ile değiştirebilirsin.",
+             Bunu sonradan simgenin menüsündeki \"Windows ile başlat\" ile değiştirebilirsiniz.",
             false,
         ) == Answer::Yes
     } else {
@@ -265,6 +266,7 @@ pub fn uninstall_flow(yes: bool, quiet: bool) -> Result<()> {
     let Some(dir) = install::install_dir() else {
         return Ok(());
     };
+    crate::service::unload_driver(&dir);
     if install::running_installed() {
         // Kendi exe'mizi silemiyoruz; biz kapandıktan sonra silinecek.
         if !quiet {

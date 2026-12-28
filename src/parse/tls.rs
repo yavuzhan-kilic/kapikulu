@@ -5,6 +5,11 @@ pub fn is_client_hello(p: &[u8]) -> bool {
     p.len() >= 6 && p[0] == 0x16 && p[1] == 0x03 && p[5] == 0x01
 }
 
+/// ClientHello bu pakete sığmamış mı (devamı sonraki TCP segmentinde mi)?
+pub fn is_truncated(p: &[u8]) -> bool {
+    is_client_hello(p) && p.len() < 5 + usize::from(u16::from_be_bytes([p[3], p[4]]))
+}
+
 /// SNI host adının yükteki yeri.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sni {

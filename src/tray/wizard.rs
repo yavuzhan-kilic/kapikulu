@@ -238,11 +238,11 @@ unsafe extern "system" fn welcome_proc(hdlg: HWND, msg: u32, wp: WPARAM, lp: LPA
             let cur = env!("CARGO_PKG_VERSION");
             let intro = match &update_from {
                 Some(v) => format!(
-                    "Bu bilgisayarda Kapıkulu {v} kurulu. Devam edersen {cur} sürümüne \
-                     güncellenecek. Ayarların korunur."
+                    "Bu bilgisayarda Kapıkulu {v} kurulu. Devam ederseniz {cur} sürümüne \
+                     güncellenecek. Ayarlarınız korunur."
                 ),
                 None => "Kapıkulu, internet servis sağlayıcılarının uyguladığı DPI tabanlı \
-                         engelleri aşmana yardım eden küçük bir araçtır. Saatin yanında bir \
+                         engelleri aşmanıza yardım eden küçük bir araçtır. Saatin yanında bir \
                          simge olarak çalışır."
                     .to_string(),
             };
@@ -258,7 +258,7 @@ unsafe extern "system" fn welcome_proc(hdlg: HWND, msg: u32, wp: WPARAM, lp: LPA
                 hdlg,
                 IDC_NOTE,
                 "Kapıkulu açık kaynaklıdır ve MIT lisansıyla, hiçbir garanti verilmeden sunulur. \
-                 İstediğin zaman Ayarlar → Uygulamalar bölümünden kaldırabilirsin.",
+                 İstediğiniz zaman Ayarlar → Uygulamalar bölümünden kaldırabilirsiniz.",
             );
             let updating = update_from.is_some();
             set_checked(
@@ -408,8 +408,8 @@ unsafe extern "system" fn finish_proc(hdlg: HWND, msg: u32, _wp: WPARAM, lp: LPA
                 hdlg,
                 IDC_DONE,
                 "Kapıkulu kullanıma hazır. Başlatınca saatin yanındaki bildirim alanında \
-                 Kapıkulu simgesini göreceksin. Ayarlar için simgeye tıkla.\n\n\
-                 Simge görünmüyorsa saatin yanındaki ^ okuna bak.",
+                 Kapıkulu simgesini göreceksiniz. Ayarlar için simgeye tıklayın.\n\n\
+                 Simge görünmüyorsa saatin yanındaki ^ okuna bakın.",
             );
             set_text(hdlg, IDC_LAUNCH, "Kapıkulu'yu şimdi başlat");
             set_checked(hdlg, IDC_LAUNCH, true);

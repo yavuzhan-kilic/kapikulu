@@ -104,8 +104,18 @@ impl Pipeline {
             return Verdict::Pass;
         };
         match (&pkt.transport, outbound) {
+            (Transport::Tcp(t), true) if t.dst_port == 53 => self
+                .dns
+                .as_ref()
+                .and_then(|d| d.outbound_tcp(buf, &pkt))
+                .map_or(Verdict::Pass, |out| Verdict::Replace(vec![out])),
             (Transport::Tcp(t), true) => self.outbound_tcp(buf, &pkt, t),
-            (Transport::Tcp(t), false) => self.inbound_tcp(buf, &pkt, t),
+            (Transport::Tcp(t), false) => {
+                match self.dns.as_ref().and_then(|d| d.inbound_tcp(buf, &pkt)) {
+                    Some(out) => Verdict::Replace(vec![out]),
+                    None => self.inbound_tcp(buf, &pkt, t),
+                }
+            }
             (Transport::Udp(u), true) => {
                 if self.cfg.doh && u.dst_port == 53 && is_dns_query(pkt.payload(buf)) {
                     trace!("dns: {} -> DoH", pkt.ip.dst);
@@ -169,7 +179,9 @@ impl Pipeline {
     }
 
     fn outbound_tcp(&self, buf: &[u8], pkt: &Packet, t: &TcpHeader) -> Verdict {
-        if t.payload_len == 0 {
+        // SYN ya da FIN taşıyan veri paketini bölersek bayrak iki parçada da
+        // kalıyor ve bağlantı bozuluyor. Çok nadir, hiç dokunmuyoruz.
+        if t.payload_len == 0 || t.flags & (tcp::SYN | tcp::FIN) != 0 {
             return Verdict::Pass;
         }
         let payload = pkt.payload(buf);
@@ -182,7 +194,12 @@ impl Pipeline {
             Kind::Http => http::find_host(payload).and_then(|h| http::host_name(payload, &h)),
             Kind::Tls => tls::find_sni(payload).and_then(|s| tls::sni_str(payload, &s)),
         };
+        // Tarayıcıların ilk TLS mesajı iki pakete bölünebiliyor. Site adı ikinci
+        // pakete kaldıysa hangi site olduğunu bilemiyoruz; listedeki bir siteyi
+        // kaçırmaktansa tekniği uyguluyoruz.
+        let unknown = kind == Kind::Tls && host.is_none() && tls::is_truncated(payload);
         if let Some(bl) = &self.blacklist
+            && !unknown
             && !host.is_some_and(|h| bl.contains(h))
         {
             trace!("kara listede değil: {:?}", host);
@@ -194,11 +211,9 @@ impl Pipeline {
         let Some(mut work) = buf.get(..pkt.ip.total_len).map(<[u8]>::to_vec) else {
             return Verdict::Pass;
         };
-        let mut modified = false;
         if kind == Kind::Http && self.mangle.any() {
             let range = t.payload_offset..t.payload_offset + t.payload_len;
             let a = host_mangle::apply(&mut work[range], &self.mangle);
-            modified = !a.is_empty();
             applied.extend(a.into_iter().map(String::from));
         }
 
@@ -244,17 +259,12 @@ impl Pipeline {
                 );
             }
             None => {
-                if !modified && out.is_empty() {
+                // Yük değişmemiş olsa bile checksum'ı hesaplıyoruz: ağ kartı
+                // hesaplayacaksa (offload) paket bize yarım checksum'la geliyor.
+                if applied.is_empty() || !checksum::recompute(&mut work) {
                     return Verdict::Pass;
                 }
-                if modified && !checksum::recompute(&mut work) {
-                    return Verdict::Pass;
-                }
-                if modified {
-                    out.push(work);
-                } else {
-                    out.push(buf[..pkt.ip.total_len].to_vec());
-                }
+                out.push(work);
                 debug!(
                     "{} {} ({}:{}): [{}]",
                     kind_name(kind),
@@ -476,6 +486,58 @@ mod tests {
             Verdict::Replace(_)
         ));
         assert_eq!(p.process(&hello_pkt("serbest.com"), true), Verdict::Pass);
+    }
+
+    #[test]
+    fn blacklist_applies_when_sni_is_in_next_segment() {
+        let c = Config {
+            https_frag: Some(2),
+            ..cfg()
+        };
+        let p = Pipeline::new(c, Some(Blacklist::from_text("engelli.com\n")));
+        let pkt =
+            |pl: &[u8]| testutil::ipv4_tcp([10, 0, 0, 2], [1, 2, 3, 4], 50000, 443, 1000, 0x10, pl);
+        let h = tls::build_client_hello("serbest.com", [3; 32]);
+        let sni = tls::find_sni(&h).unwrap();
+        // Ad hiç yok ya da yarım: bilemiyoruz, teknik uygulanıyor.
+        for cut in [sni.start - 5, sni.start + 3] {
+            let v = p.process(&pkt(&h[..cut]), true);
+            assert!(matches!(v, Verdict::Replace(_)), "{cut}: {v:?}");
+        }
+        // Mesaj yarım ama ad tam görünüyor: liste geçerli.
+        let v = p.process(&pkt(&h[..sni.start + sni.len + 4]), true);
+        assert_eq!(v, Verdict::Pass);
+    }
+
+    #[test]
+    fn syn_and_fin_data_untouched() {
+        let c = Config {
+            https_frag: Some(2),
+            set_ttl: Some(4),
+            ..cfg()
+        };
+        let p = Pipeline::new(c, None);
+        let h = tls::build_client_hello("engelli.com", [3; 32]);
+        for flags in [tcp::SYN, tcp::FIN | tcp::ACK | tcp::PSH] {
+            let k = testutil::ipv4_tcp([10, 0, 0, 2], [1, 2, 3, 4], 50000, 443, 1, flags, &h);
+            assert_eq!(p.process(&k, true), Verdict::Pass);
+        }
+    }
+
+    #[test]
+    fn offloaded_checksum_completed_without_split() {
+        let c = Config {
+            set_ttl: Some(4),
+            ..cfg()
+        };
+        let p = Pipeline::new(c, None);
+        let good = hello_pkt("engelli.com");
+        let mut half = good.clone();
+        half[36] ^= 0x55; // TCP checksum'ı: ağ kartı tamamlayacaktı
+        assert!(!checksum::verify(&half));
+        let out = replace(p.process(&half, true));
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[1], good);
     }
 
     #[test]

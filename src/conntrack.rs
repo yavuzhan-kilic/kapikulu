@@ -1,4 +1,4 @@
-//! Küçük, thread-safe ve zaman aşımlı bir bağlantı tablosu.¦DNS ve TTL takibinde kullanılıyor.
+//! Küçük, thread-safe ve zaman aşımlı bir bağlantı tablosu. DNS ve TTL takibinde kullanılıyor.
 
 use std::collections::HashMap;
 use std::hash::Hash;

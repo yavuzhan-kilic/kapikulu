@@ -124,14 +124,18 @@ fn fallback(shared: &Shared, job: &Job) {
         .fallback
         .as_ref()
         .and_then(|r| r.outbound(&job.pkt, &pkt));
-    let out = match action {
-        Some(DnsAction::Redirect(out)) => out,
-        Some(DnsAction::Drop) => return,
-        None => job.pkt.clone(),
-    };
     let mut a = job.addr;
-    a.mark_checksums_valid();
-    if let Err(code) = shared.divert.send(&out, &a) {
+    let sent = match action {
+        Some(DnsAction::Redirect(out)) => {
+            a.mark_checksums_valid();
+            shared.divert.send(&out, &a)
+        }
+        Some(DnsAction::Drop) => return,
+        // Pakete dokunmadık, checksum bilgisi de geldiği gibi kalmalı: checksum'ı
+        // ağ kartı hesaplayacaksa "zaten doğru" dersek paket bozuk çıkar.
+        None => shared.divert.send(&job.pkt, &a),
+    };
+    if let Err(code) = sent {
         debug!("dns: sorgu gönderilemedi (hata kodu {code})");
     }
 }

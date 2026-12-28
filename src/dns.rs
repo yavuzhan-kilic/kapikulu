@@ -1,16 +1,18 @@
-//! DNS yönlendirme. Giden UDP/53 sorgularını kullanıcının verdiği sunucuya ve
-//! porta gönderiyoruz, gelen cevapların kaynağını da asıl sunucuya geri
-//! yazıyoruz. Uygulama, cevabın sorduğu adresten geldiğini sanıyor.
+//! DNS yönlendirme. Giden 53. port sorgularını (UDP ve TCP) kullanıcının verdiği
+//! sunucuya ve porta gönderiyoruz, gelen cevapların kaynağını da asıl sunucuya
+//! geri yazıyoruz. Uygulama, cevabın sorduğu adresten geldiğini sanıyor.
 //!
-//! Hangi sorgunun nereye gittiğini (istemci adresi, istemci portu, DNS işlem
-//! kimliği) anahtarıyla, zaman aşımlı bir tabloda tutuyoruz.
+//! UDP'de hangi sorgunun nereye gittiğini (istemci adresi, istemci portu, DNS
+//! işlem kimliği) anahtarıyla, TCP'de bağlantı başına (istemci adresi, istemci
+//! portu) zaman aşımlı tablolarda tutuyoruz.
 
-use std::net::{IpAddr, SocketAddr, SocketAddrV4, SocketAddrV6};
+use std::io::{Read, Write};
+use std::net::{IpAddr, SocketAddr, SocketAddrV4, SocketAddrV6, TcpStream};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::conntrack::ConnTrack;
-use crate::parse::{IpVersion, Packet, checksum, ip, udp};
+use crate::parse::{IpVersion, Packet, checksum, ip, tcp, udp};
 
 const DNS_PORT: u16 = 53;
 const DNS_HEADER_LEN: usize = 12;
@@ -27,7 +29,48 @@ pub struct DnsRedirect {
     v6: Option<SocketAddr>,
     track: ConnTrack<Key, SocketAddr>,
     health: Mutex<Health>,
+    /// TCP bağlantıları: istemci -> asıl DNS sunucusu.
+    tcp_track: ConnTrack<SocketAddr, SocketAddr>,
+    tcp: Mutex<TcpState>,
 }
+
+/// TCP'nin durumu ayrı: ağ UDP'yi geçirip TCP'yi engelliyor olabilir.
+///
+/// UDP'de cevapsız kalan sorgu hemen yineleniyor, TCP'de ise bağlantı
+/// saniyelerce bekliyor. O yüzden körlemesine yönlendirmiyoruz: `probe_tcp`
+/// sunucunun cevap verdiğini görene kadar bağlantılar ağın kendi DNS'ine gidiyor.
+#[derive(Debug, Default)]
+struct TcpState {
+    v4_ok: bool,
+    v6_ok: bool,
+    health: Health,
+    /// Ağ her değiştiğinde artıyor. Eski ağda başlamış bir yoklamanın sonucunu
+    /// yeni ağa yazmayalım diye.
+    network: u32,
+}
+
+/// Yoklamada bağlantı ve cevap için ayrı ayrı beklenen süre.
+const PROBE_TIMEOUT: Duration = Duration::from_millis(2500);
+
+/// Sunucu TCP ile sorulan bir DNS sorgusuna cevap veriyor mu?
+fn answers_over_tcp(server: SocketAddr) -> bool {
+    // İki bayt uzunluk, sonra "example.com A" sorgusu.
+    const Q: &[u8] = b"\x00\x1d\x4b\x50\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\
+        \x07example\x03com\x00\x00\x01\x00\x01";
+    let ask = || -> std::io::Result<[u8; 5]> {
+        let mut s = TcpStream::connect_timeout(&server, PROBE_TIMEOUT)?;
+        s.set_read_timeout(Some(PROBE_TIMEOUT))?;
+        s.write_all(Q)?;
+        let mut a = [0; 5];
+        s.read_exact(&mut a)?;
+        Ok(a)
+    };
+    // Aynı işlem kimliği ve cevap (QR) biti.
+    ask().is_ok_and(|a| a[2..4] == Q[2..4] && a[4] & 0x80 != 0)
+}
+
+/// Bu kadar süre hiç paket gitmeyen TCP bağlantısını unutuyoruz.
+const TCP_IDLE: Duration = Duration::from_secs(10 * 60);
 
 /// Bu kadar sorgu art arda cevapsız kalırsa...
 const DEAD_AFTER_QUERIES: u32 = 3;
@@ -132,6 +175,8 @@ impl DnsRedirect {
             v6: v6.map(SocketAddr::V6),
             track: ConnTrack::new(Duration::from_secs(30), 65_536),
             health: Mutex::new(Health::default()),
+            tcp_track: ConnTrack::new(TCP_IDLE, 4096),
+            tcp: Mutex::new(TcpState::default()),
         }
     }
 
@@ -139,9 +184,30 @@ impl DnsRedirect {
         self.health.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn tcp(&self) -> std::sync::MutexGuard<'_, TcpState> {
+        self.tcp.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Sunuculara TCP ile sorup cevap verenler için TCP yönlendirmesini açar.
+    /// Birkaç saniye sürebiliyor, ayrı bir thread'den çağırın.
+    pub fn probe_tcp(&self) {
+        let network = self.tcp().network;
+        let [v4, v6] = [self.v4, self.v6].map(|s| s.is_some_and(answers_over_tcp));
+        let mut t = self.tcp();
+        if t.network == network {
+            tracing::debug!("yedek DNS, TCP: IPv4 {v4}, IPv6 {v6}");
+            (t.v4_ok, t.v6_ok) = (v4, v6);
+        }
+    }
+
     /// Ağ değişti: yeni ağda sunucuya ulaşılabilir olabilir, baştan başla.
     pub fn reset_health(&self) {
         self.health().answered();
+        let mut t = self.tcp();
+        *t = TcpState {
+            network: t.network.wrapping_add(1),
+            ..TcpState::default()
+        };
     }
 
     fn target(&self, v: IpVersion) -> Option<SocketAddr> {
@@ -223,6 +289,74 @@ impl DnsRedirect {
         Some(out)
     }
 
+    /// Giden TCP DNS paketinin hedefini değiştirir. Kararı bağlantının ilk
+    /// paketinde (SYN) veriyoruz, gerisi ona uyuyor. Yönlendirmiyorsak `None`:
+    /// paket olduğu gibi gitsin.
+    pub fn outbound_tcp(&self, buf: &[u8], pkt: &Packet) -> Option<Vec<u8>> {
+        self.outbound_tcp_at(buf, pkt, Instant::now())
+    }
+
+    fn outbound_tcp_at(&self, buf: &[u8], pkt: &Packet, now: Instant) -> Option<Vec<u8>> {
+        let t = pkt.tcp()?;
+        if t.dst_port != DNS_PORT {
+            return None;
+        }
+        let target = self.target(pkt.ip.version)?;
+        let client = SocketAddr::new(pkt.ip.src, t.src_port);
+        let server = SocketAddr::new(pkt.ip.dst, t.dst_port);
+        if t.has(tcp::SYN) {
+            if server == target || !routable_from(pkt.ip.src, target.ip()) {
+                return None;
+            }
+            let mut state = self.tcp();
+            let ok = match pkt.ip.version {
+                IpVersion::V4 => state.v4_ok,
+                IpVersion::V6 => state.v6_ok,
+            };
+            if !ok || !state.health.alive(now) {
+                // Aynı bağlantının önceki SYN'leri yönlendirilmiş olabilir.
+                self.tcp_track.take(&client);
+                return None;
+            }
+            state.health.sent(now);
+        } else if self.tcp_track.get_at(&client, now) != Some(server) {
+            return None;
+        }
+        let mut out = buf.get(..pkt.ip.total_len)?.to_vec();
+        if !(ip::set_dst(&mut out, target.ip())
+            && tcp::set_dst_port(&mut out, t.offset, target.port())
+            && checksum::recompute(&mut out))
+        {
+            return None;
+        }
+        self.tcp_track.insert_at(client, server, now);
+        Some(out)
+    }
+
+    /// Yönlendirilmiş TCP bağlantısından gelen paketin kaynağını asıl sunucuya
+    /// geri çevirir.
+    pub fn inbound_tcp(&self, buf: &[u8], pkt: &Packet) -> Option<Vec<u8>> {
+        let t = pkt.tcp()?;
+        let target = self.target(pkt.ip.version)?;
+        if pkt.ip.src != target.ip() || t.src_port != target.port() {
+            return None;
+        }
+        let client = SocketAddr::new(pkt.ip.dst, t.dst_port);
+        let orig = self.tcp_track.get(&client)?;
+        // RST "cevap" değil: engelleyen ağ da bağlantıyı böyle kesiyor.
+        if !t.has(tcp::RST) {
+            self.tcp().health.answered();
+        }
+        let mut out = buf.get(..pkt.ip.total_len)?.to_vec();
+        if !(ip::set_src(&mut out, orig.ip())
+            && tcp::set_src_port(&mut out, t.offset, orig.port())
+            && checksum::recompute(&mut out))
+        {
+            return None;
+        }
+        Some(out)
+    }
+
     /// Yakalanmış bir sorgu paketine, sorulduğu sunucudan geliyormuş gibi
     /// görünen bir cevap paketi üretir (DoH cevabını uygulamaya geri vermek için).
     /// Adresler ve portlar yer değiştiriyor, yük `answer` oluyor.
@@ -276,6 +410,114 @@ mod tests {
             Some(DnsAction::Redirect(p)) => p,
             other => panic!("yönlendirme bekleniyordu: {other:?}"),
         }
+    }
+
+    /// TCP ile gelen ilk sorguya `reply` ile cevap veren sunucu.
+    fn tcp_server(reply: impl FnOnce(Vec<u8>) -> Vec<u8> + Send + 'static) -> SocketAddrV4 {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut q = vec![0; 31];
+            s.read_exact(&mut q).unwrap();
+            let _ = s.write_all(&reply(q));
+        });
+        SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)
+    }
+
+    #[test]
+    fn tcp_redirect_opens_only_after_probe() {
+        let answer = |mut q: Vec<u8>| {
+            assert_eq!(usize::from(u16::from_be_bytes([q[0], q[1]])), q.len() - 2);
+            q[4] |= 0x80;
+            q
+        };
+        let syn = testutil::ipv4_tcp([10, 0, 0, 2], [1, 1, 1, 1], 50000, 53, 7, tcp::SYN, b"");
+        let k = Packet::parse(&syn).unwrap();
+        let opens = |d: &DnsRedirect| d.outbound_tcp(&syn, &k).is_some();
+
+        let d = DnsRedirect::new(Some(tcp_server(answer)), None);
+        assert!(!opens(&d), "yoklamadan önce ağın kendi DNS'i");
+        d.probe_tcp();
+        assert!(opens(&d));
+        d.reset_health();
+        assert!(!opens(&d), "yeni ağda yeniden yoklanmalı");
+
+        // DNS konuşmayan (ör. giriş sayfasına yönlendiren) bir sunucu sayılmaz.
+        let d = DnsRedirect::new(Some(tcp_server(|_| b"HTTP/1.1 302".to_vec())), None);
+        d.probe_tcp();
+        assert!(!opens(&d));
+
+        // Yoklama sürerken ağ değişti: sonuç eski ağa ait, yazılmamalı.
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let d = DnsRedirect::new(
+            Some(tcp_server(move |q| {
+                rx.recv().unwrap();
+                answer(q)
+            })),
+            None,
+        );
+        std::thread::scope(|s| {
+            s.spawn(|| d.probe_tcp());
+            std::thread::sleep(Duration::from_millis(200));
+            d.reset_health();
+            tx.send(()).unwrap();
+        });
+        assert!(!opens(&d));
+    }
+
+    #[test]
+    fn tcp_connection_redirected_both_ways() {
+        let d = DnsRedirect::new(Some("9.9.9.9:9953".parse().unwrap()), None);
+        d.tcp().v4_ok = true;
+        let (me, srv, new) = ([10, 0, 0, 2], [192, 168, 1, 1], [9, 9, 9, 9]);
+        let out = |flags, pl: &[u8]| {
+            let p = testutil::ipv4_tcp(me, srv, 50000, 53, 7, flags, pl);
+            d.outbound_tcp(&p, &Packet::parse(&p).unwrap())
+        };
+        // SYN'ini görmediğimiz (Kapıkulu'dan önce açılmış) bağlantıya dokunma.
+        assert!(out(tcp::ACK, b"x").is_none());
+        for (flags, pl) in [(tcp::SYN, &b""[..]), (tcp::ACK | tcp::PSH, b"sorgu")] {
+            let r = out(flags, pl).unwrap();
+            let k = Packet::parse(&r).unwrap();
+            assert!(checksum::verify(&r));
+            assert_eq!(k.ip.dst, IpAddr::from(new));
+            assert_eq!(k.tcp().unwrap().dst_port, 9953);
+            assert_eq!(k.payload(&r), pl);
+        }
+        let back = |sport, dport| {
+            let p = testutil::ipv4_tcp(new, me, sport, dport, 9, tcp::ACK, b"cevap");
+            d.inbound_tcp(&p, &Packet::parse(&p).unwrap())
+        };
+        let r = back(9953, 50000).unwrap();
+        let k = Packet::parse(&r).unwrap();
+        assert!(checksum::verify(&r));
+        assert_eq!(k.ip.src, IpAddr::from(srv));
+        assert_eq!(k.tcp().unwrap().src_port, 53);
+        assert!(back(9953, 50001).is_none(), "bilmediğimiz bağlantı");
+        assert!(back(443, 50000).is_none(), "başka port");
+    }
+
+    #[test]
+    fn blocked_tcp_falls_back_to_network_dns() {
+        let d = DnsRedirect::new(Some("9.9.9.9:9953".parse().unwrap()), None);
+        d.tcp().v4_ok = true;
+        let p = testutil::ipv4_tcp([10, 0, 0, 2], [1, 1, 1, 1], 50000, 53, 7, tcp::SYN, b"");
+        let k = Packet::parse(&p).unwrap();
+        let t0 = Instant::now();
+        // Windows cevap gelmeyince SYN'i 1, 3, 7. saniyede yineliyor.
+        for s in [0, 1, 3] {
+            let t = t0 + Duration::from_secs(s);
+            assert!(d.outbound_tcp_at(&p, &k, t).is_some(), "{s}");
+        }
+        let t = t0 + Duration::from_secs(7);
+        assert!(d.outbound_tcp_at(&p, &k, t).is_none());
+        // Bağlantı ağın kendi DNS'ine kuruldu; devamı da ona gitmeli.
+        let a = testutil::ipv4_tcp([10, 0, 0, 2], [1, 1, 1, 1], 50000, 53, 8, tcp::ACK, b"x");
+        let ka = Packet::parse(&a).unwrap();
+        assert!(d.outbound_tcp_at(&a, &ka, t).is_none());
+        // UDP'nin durumu bundan etkilenmiyor.
+        assert!(d.health().alive(t));
     }
 
     #[test]

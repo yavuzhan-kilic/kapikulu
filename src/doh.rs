@@ -101,12 +101,26 @@ impl Resolver {
                 }
             }
         }
+        self.mark_down(&clients);
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("DoH sunucusu yok")))
+    }
+
+    /// `used` bağlantılarıyla sunuculara ulaşılamadı: bir süre denemeyelim.
+    ///
+    /// Bu arada ağ değişip `reset` çağrıldıysa hata eski ağa ait, yeni ağda
+    /// DoH çalışıyor olabilir; o zaman bir şey yapmıyoruz. `clients` kilidini
+    /// işin sonuna kadar tutuyoruz ki `reset` araya giremesin.
+    fn mark_down(&self, used: &Clients) {
+        let current = self.clients.lock().unwrap_or_else(|e| e.into_inner());
+        if !Arc::ptr_eq(&current, used) {
+            debug!("doh: hata eski ağdan kaldı, sayılmıyor");
+            return;
+        }
         warn!(
             "DoH sunucularına ulaşılamadı; {} sn boyunca yedek DNS kullanılacak",
             BACKOFF.as_secs()
         );
         *self.down_until.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + BACKOFF);
-        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("DoH sunucusu yok")))
     }
 }
 
@@ -147,6 +161,22 @@ mod tests {
         assert!(check_answer(&a).is_err(), "sorgu, cevap değil");
         a[2] = 0x81;
         assert!(check_answer(&a).is_ok());
+    }
+
+    #[test]
+    fn stale_failure_does_not_disable_doh() {
+        let r = Resolver::new().unwrap();
+        let clients = || Arc::clone(&r.clients.lock().unwrap());
+        let down = || r.down_until.lock().unwrap().is_some();
+        // Sorgu eski ağda başladı, bitmeden ağ değişti.
+        let old = clients();
+        r.reset();
+        r.mark_down(&old);
+        assert!(!down());
+        r.mark_down(&clients());
+        assert!(down());
+        r.reset();
+        assert!(!down());
     }
 
     /// Gerçek ağda Cloudflare'e sorar. Yönetici izni gerekmez:

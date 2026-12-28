@@ -96,20 +96,22 @@ pub fn ruleset(cfg: &Config) -> Option<String> {
     let _ = writeln!(s, "add table inet {TABLE}");
     let _ = writeln!(s, "delete table inet {TABLE}");
     let _ = writeln!(s, "table inet {TABLE} {{");
+    let mark = format!("meta mark & {MARK:#x} == {MARK:#x} return");
     if cfg.hotspot {
         // Kuyruktan önce çalışmalı: böldüğümüz parçalar TTL'i asıl paketten
-        // alıyor. Aralık, işletim sisteminin ya da ağın verdiği olağan
+        // alıyor. Kendi gönderdiklerimize bir daha dokunmuyoruz, yoksa sahte
+        // paketin TTL'i de değişirdi. Aralık, işletim sisteminin ya da ağın verdiği olağan
         // değerler için; komşu keşfi (IPv6, 255) ve yerel ağ yayınları (1)
         // bozulursa ağ kopar, traceroute'un küçük değerleri de kalsın.
         s.push_str(
             "\tchain hotspot {\n\t\ttype filter hook output priority mangle - 1; policy accept;\n",
         );
         let _ = writeln!(s, "\t\toifname \"lo\" return");
+        let _ = writeln!(s, "\t\t{mark}");
         let _ = writeln!(s, "\t\tip ttl 33-128 ip ttl set {HOTSPOT_TTL}");
         let _ = writeln!(s, "\t\tip6 hoplimit 33-128 ip6 hoplimit set {HOTSPOT_TTL}");
         s.push_str("\t}\n");
     }
-    let mark = format!("meta mark & {MARK:#x} == {MARK:#x} return");
     if !out_rules.is_empty() {
         s.push_str(
             "\tchain cikis {\n\t\ttype filter hook output priority mangle; policy accept;\n",
@@ -321,6 +323,12 @@ mod tests {
         assert!(balanced(&r), "{r}");
         assert!(r.contains("priority mangle - 1;"));
         assert!(r.contains("ip ttl 33-128 ip ttl set 65"));
+        // Sahte paketin TTL'i değişmesin: işaretliler TTL kuralından önce çıkıyor.
+        let chain = &r[r.find("chain hotspot").unwrap()..];
+        assert!(
+            chain.find("0x20000000 return") < chain.find("ip ttl"),
+            "{r}"
+        );
         assert!(r.contains("ip6 hoplimit 33-128 ip6 hoplimit set 65"));
         assert!(
             !ruleset(&Profile::DEFAULT.config())

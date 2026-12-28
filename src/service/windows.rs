@@ -2,11 +2,11 @@
 //!
 //! `kapikulu service install <seçenekler>` servisi kurarken aynı seçenekleri
 //! `kapikulu.exe service run <seçenekler>` komut satırına yazıyor. Servis
-//! LocalSystem olarak açılışta kendiliğinden başlıyor, çökerse yeniden
-//! başlatılıyor. Günlük exe'nin yanındaki `kapikulu.log` dosyasında.
+//! LocalSystem olarak açılışta kendiliğinden başlıyor, çökerse ya da hata verip
+//! kapanırsa yeniden başlatılıyor. Günlük exe'nin yanındaki `kapikulu.log` dosyasında.
 
 use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -29,6 +29,8 @@ use crate::config::{Cli, Command, Config, RunOpts, ServiceAction};
 use crate::logging;
 
 pub const SERVICE_NAME: &str = "Kapikulu";
+/// WinDivert.dll'in sürücüyü yüklerken kullandığı ad.
+const DRIVER_NAME: &str = "WinDivert";
 const DISPLAY_NAME: &str = "Kapıkulu DPI Atlatma";
 const DESCRIPTION: &str =
     "WinDivert ile yerel DPI atlatma (paket parçalama, sahte paket, DNS yönlendirme).";
@@ -92,24 +94,36 @@ fn install(opts: &RunOpts) -> Result<()> {
             "servis oluşturulamadı (zaten kurulu olabilir: önce 'kapikulu service uninstall')",
         )?;
     svc.set_description(DESCRIPTION)?;
-    svc.update_failure_actions(ServiceFailureActions {
-        reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(24 * 3600)),
-        reboot_msg: None,
-        command: None,
-        actions: Some(vec![
-            ScAction {
-                action_type: ServiceActionType::Restart,
-                delay: Duration::from_secs(5),
-            };
-            3
-        ]),
-    })?;
+    set_recovery(&svc)?;
     println!("servis kuruldu: {SERVICE_NAME} ({})", cfg.summary());
     println!("exe: {}", exe.display());
     println!("Not: exe'yi ve WinDivert dosyalarını bu konumdan taşımayın.");
     svc.start(&[] as &[&OsStr])
         .context("servis kuruldu ama başlatılamadı")?;
     println!("servis başlatıldı.");
+    Ok(())
+}
+
+/// Servis çökerse ya da hata verip kapanırsa yeniden başlasın. Windows son
+/// beklemeyi sonraki hatalarda da kullanıyor; kalıcı bir hatada (ör. WinDivert
+/// silinmişse) 5 saniyede bir denemesin diye süreler uzuyor.
+fn set_recovery(svc: &windows_service::service::Service) -> Result<()> {
+    svc.update_failure_actions(ServiceFailureActions {
+        reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(24 * 3600)),
+        reboot_msg: None,
+        command: None,
+        actions: Some(
+            [5, 30, 300]
+                .map(|s| ScAction {
+                    action_type: ServiceActionType::Restart,
+                    delay: Duration::from_secs(s),
+                })
+                .to_vec(),
+        ),
+    })?;
+    // Bu olmadan Windows sadece çökmede yeniden başlatıyor; hata koduyla
+    // kapanınca (bizim normal hata yolumuz) servis kapalı kalıyordu.
+    svc.set_failure_actions_on_non_crash_failures(true)?;
     Ok(())
 }
 
@@ -189,6 +203,69 @@ pub fn remove_if_installed() {
         tracing::warn!("servis kaldırılamadı: {e:#}");
     } else {
         info!("servis kaldırıldı");
+    }
+}
+
+/// Dosyalar değişirken durdurulan servis. Bırakılınca (kopyalama hata verse
+/// bile) yeniden başlıyor.
+pub struct PausedService(windows_service::service::Service);
+
+impl Drop for PausedService {
+    fn drop(&mut self) {
+        match self.0.start(&[] as &[&OsStr]) {
+            Ok(()) => info!("servis yeniden başlatıldı"),
+            Err(e) => tracing::warn!("servis yeniden başlatılamadı: {e}"),
+        }
+    }
+}
+
+/// Güncelleme için servisi durdurur: çalışırken `kapikulu.exe` kilitli oluyor.
+/// Servis kurulu değilse ya da çalışmıyorsa `None`.
+pub fn pause_for_update() -> Result<Option<PausedService>> {
+    let access = ServiceAccess::START
+        | ServiceAccess::STOP
+        | ServiceAccess::QUERY_STATUS
+        | ServiceAccess::CHANGE_CONFIG;
+    let Ok(svc) = open(access) else {
+        return Ok(None);
+    };
+    // Servisi eski bir sürüm kurmuş olabilir, yeni ayarı ona da verelim.
+    if let Err(e) = set_recovery(&svc) {
+        tracing::warn!("servisin yeniden başlama ayarı değiştirilemedi: {e:#}");
+    }
+    if svc.query_status()?.current_state == ServiceState::Stopped {
+        return Ok(None);
+    }
+    info!("güncelleme için servis durduruluyor");
+    stop_svc(&svc).context("Kapıkulu servisi durdurulamadı")?;
+    Ok(Some(PausedService(svc)))
+}
+
+/// WinDivert sürücüsünün dosyası. Sürücü yüklü değilse `None`.
+fn driver_file(svc: &windows_service::service::Service) -> Option<PathBuf> {
+    let p = svc.query_config().ok()?.executable_path;
+    // Çekirdek yolu: \??\C:\...\WinDivert64.sys
+    let s = p.to_string_lossy();
+    Some(PathBuf::from(s.strip_prefix(r"\??\").unwrap_or(&s)))
+}
+
+/// Kaldırırken WinDivert sürücüsünü de durdurur; yoksa bilgisayar yeniden
+/// başlayana kadar yüklü kalıyor ve dosyası silinemeyebiliyor. Sürücü `dir`
+/// dışından yüklendiyse başka bir programındır, dokunmuyoruz.
+pub fn unload_driver(dir: &Path) {
+    let access = ServiceAccess::QUERY_CONFIG | ServiceAccess::QUERY_STATUS | ServiceAccess::STOP;
+    let svc = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .and_then(|m| m.open_service(DRIVER_NAME, access));
+    let Ok(svc) = svc else { return };
+    let ours = driver_file(&svc)
+        .and_then(|f| f.parent().map(crate::install::norm))
+        .is_some_and(|d| d == crate::install::norm(dir));
+    if !ours {
+        return;
+    }
+    match stop_svc(&svc) {
+        Ok(()) => info!("WinDivert sürücüsü durduruldu"),
+        Err(e) => tracing::warn!("WinDivert sürücüsü durdurulamadı: {e:#}"),
     }
 }
 
@@ -283,4 +360,25 @@ fn run_service() -> Result<()> {
     }
     handle.set_service_status(status(ServiceState::Stopped, code))?;
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sadece okuyor. Kapıkulu (kurulu kopya) çalışırken:
+    /// `cargo test driver_path -- --ignored`
+    #[test]
+    #[ignore = "WinDivert sürücüsü yüklü olmalı"]
+    fn driver_path_is_readable() {
+        let svc = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+            .and_then(|m| m.open_service(DRIVER_NAME, ServiceAccess::QUERY_CONFIG))
+            .unwrap();
+        let f = driver_file(&svc).unwrap();
+        assert!(f.is_absolute() && f.exists(), "{f:?}");
+        assert_eq!(
+            crate::install::norm(f.parent().unwrap()),
+            crate::install::norm(&crate::install::install_dir().unwrap())
+        );
+    }
 }

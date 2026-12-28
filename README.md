@@ -10,8 +10,8 @@ Bilinen DPI atlatma tekniklerini uygular. Kod sıfırdan Rust ile yazıldı.
 > Hiçbir profilin her yerde çalışacağı garanti edilemez. Aşağıdaki değerler başlangıç noktasıdır.
 > Bu araç trafiğinizi şifrelemez ve gizlemez; yalnızca DPI'ın alan adını okumasını zorlaştırır.
 
-> **Deneme aşamasında:** `--preset turkey` şimdilik tek bir mobil bağlantıda denendi.
-> Tepsi uygulaması ve Windows servisi henüz az test edildi. Sorunları GitHub Issues'a `-v` günlüğüyle bildirin.
+> **Deneme aşamasında:** `--preset turkey` şimdilik sadece birkaç farklı ağda denendi.
+> Windows servisi henüz az test edildi. Sorunları GitHub Issues'a `-v` günlüğüyle bildirin.
 
 > **Kullanmadan önce [Sorumluluk reddi](#sorumluluk-reddi) bölümünü okuyun.** Yazılımın kullanımından ve
 > yasalara uygunluğundan kullanıcı sorumludur.
@@ -87,6 +87,17 @@ cargo build --release
 Tepsi uygulaması olmadan derlemek için: `cargo build --release --no-default-features`. WinDivert dosyaları `vendor/windivert/x64/` altındaysa yanına kopyalanır.
 Release derlemesinde bu dosyalar eksikse uyarı gösterilir.
 
+Visual C++ çalışma zamanı exe'nin içine gömülür (`.cargo/config.toml`), hedef bilgisayara ayrıca kurmak gerekmez.
+`RUSTFLAGS` ortam değişkeni bu ayarı ezer; kullanıyorsanız içine `-C target-feature=+crt-static` ekleyin.
+
+Dağıtılacak zip'i hazırlamak için derledikten sonra:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File dist\zip-yap.ps1
+```
+
+Betik dosyaları kontrol edip `target\Kapikulu.zip` dosyasını oluşturur. CI da aynı betikle her derlemede bir zip hazırlar.
+
 ## Tepsi uygulaması (en kolayı)
 
 ### Kurulum
@@ -106,11 +117,12 @@ Kurmadan denemek için sihirbazın ilk sayfasında **Kurmadan çalıştır**'a b
 çalışır. Komut satırı argümanıyla açılan exe (ör. `kapikulu-tray.exe -9`) sihirbazı açmaz.
 
 **Güncelleme:** Yeni sürümün `kapikulu-tray.exe` dosyasına çift tıklayın, sihirbazda **Güncelle**'ye basın.
-Çalışan eski sürüm kapatılır, dosyalar değiştirilir. Masaüstü kısayolu ve otomatik başlatma ayarı mevcut
+Çalışan eski sürüm kapatılır, dosyalar değiştirilir. Windows servisi çalışıyorsa bu sırada durdurulup sonra yeniden
+başlatılır. Dosyalardan biri kullanımdaysa hiçbiri değiştirilmez. Masaüstü kısayolu ve otomatik başlatma ayarı mevcut
 durumuyla gelir.
 
 **Kaldırma:** Windows Ayarları → Uygulamalar → Kapıkulu → **Kaldır**. Program,
-kısayollar, otomatik başlatma görevi, varsa servis ve kurulum klasörü silinir.
+kısayollar, otomatik başlatma görevi, varsa servis, WinDivert sürücüsü ve kurulum klasörü silinir.
 
 > **Neden Program Files?** Kapıkulu yönetici yetkisiyle çalışır. Otomatik başlatılan exe herkesin yazabildiği bir
 > klasörde (ör. İndirilenler) dursaydı, yönetici olmayan bir zararlı program onu değiştirip bir sonraki açılışta
@@ -150,8 +162,9 @@ olabilir; sürükleyip görev çubuğuna bırakabilirsiniz.
 - Günlük her açılışta yeniden başlar; bir önceki oturumunki `kapikulu-tray.old.log` olarak saklanır.
 - Başlarken Windows DNS önbelleğini temizler (`ipconfig /flushdns`). Önbellekte kalan ISS'nin sahte DNS cevapları
   yüzünden uygulamalar engel sayfasına gitmez.
-- Aynı anda yalnızca bir tepsi uygulaması çalışır. Tepsi uygulamasını **servisle veya `kapikulu.exe` ile birlikte
-  çalıştırmayın**; paketler iki kez işlenir.
+- Aynı anda yalnızca bir Kapıkulu çalışır: tepsi uygulaması, servis ya da `kapikulu.exe`. İkincisi "zaten çalışıyor"
+  deyip başlamaz, yoksa paketler iki kez işlenirdi.
+
 ## Kullanım
 
 Komut istemini veya PowerShell'i **Yönetici olarak çalıştır** ile açın:
@@ -202,7 +215,8 @@ https://site.net/yol     # şema ve yol kısmı atılır
 ```
 
 `--blacklist` birden çok kez verilebilir. Kara liste kullanıldığında Host veya SNI bulunamayan paketlere
-teknik uygulanmaz. DNS yönlendirme ve QUIC engelleme kara listeden bağımsız çalışır.
+teknik uygulanmaz. Tek istisna: tarayıcının ilk TLS mesajı iki pakete bölünmüş ve site adı ikinciye kalmışsa hangi site
+olduğu bilinemez, teknik yine de uygulanır. DNS yönlendirme ve QUIC engelleme kara listeden bağımsız çalışır.
 
 ## Profiller
 
@@ -314,12 +328,13 @@ telefondan 64 olarak çıkar. Varsayılan olarak kapalıdır; tepsi menüsünden
 - **Pasif DPI engelleme:** Port 80/443'ten gelen RST veya `HTTP/1.x 302` paketleri şu durumlarda düşürülür:
   1. TTL'i, aynı bağlantının SYN-ACK'indeki TTL'den 2'den fazla farklıysa (paket yoldaki bir cihazdan geliyordur).
   2. Yalnızca 302 için: IPv4 ID değeri `0x0000–0x000F` aralığındaysa (DPI cihazları sahte yönlendirme sayfasını
-     sık sık küçük ID ile basar). RST'lerde bu kural kullanılmaz, çünkü Linux sunucular gerçek RST'leri de ID 0 ile gönderir.
+     sık sık küçük ID ile basar). TTL'i SYN-ACK'inkiyle birebir aynı olan 302 gerçek sayılır, düşürülmez. RST'lerde bu kural kullanılmaz, çünkü Linux sunucular gerçek RST'leri de ID 0 ile gönderir.
 
   Yanlış pozitif olursa gerçek bir RST düşer ve bağlantı zaman aşımıyla kapanır.
 - **DNS yönlendirme:** Giden UDP/53 sorgularının hedefi verdiğiniz sunucuya/porta çevrilir. Gelen yanıtın kaynağı
   özgün adrese geri yazılır. Eşleme (istemci adresi, port, DNS işlem kimliği) anahtarıyla, 30 saniye zaman
-  aşımlı, thread-safe bir tabloda tutulur. Loopback adresleri (127.0.0.1, ::1) desteklenmez.
+  aşımlı, thread-safe bir tabloda tutulur. TCP/53 bağlantıları da aynı sunucuya yönlendirilir (DoH açık olsa bile),
+  ama önce sunucu yoklanır; TCP ile cevap vermiyorsa bağlantılar ağın kendi DNS'inde kalır. Loopback adresleri (127.0.0.1, ::1) desteklenmez.
 - **DoH:** Giden UDP/53 sorgusu düşürülür ve 4 işçi thread'inden birine verilir. İşçi sorguyu Windows'un WinHTTP'si
   ile `https://1.1.1.1/dns-query` adresine (RFC 8484) gönderir; sertifikayı Windows doğrular. Gelen cevap, asıl DNS
   sunucusundan gelmiş gibi bir UDP paketine sarılıp uygulamaya geri enjekte edilir. Sunucuya IP adresiyle
@@ -337,7 +352,7 @@ Yönetici komut isteminde:
 ```powershell
 cd "C:\Program Files\Kapikulu"
 
-# Kur ve başlat (açılışta otomatik başlar, çökerse 5 sn sonra yeniden başlar)
+# Kur ve başlat (açılışta otomatik başlar; çökerse ya da hata verirse 5 sn, 30 sn, sonra 5 dk arayla yeniden dener)
 kapikulu.exe service install --preset turkey
 
 # Kara listeyle (yol otomatik olarak mutlak yola çevrilir)
@@ -358,8 +373,8 @@ kapikulu.exe service uninstall
 
 1. Windows Ayarları → Uygulamalar → Kapıkulu → **Kaldır** (servisi de kaldırır). Sadece servisi kaldırmak için:
    `kapikulu.exe service uninstall`
-2. WinDivert sürücüsü, onu kullanan son program kapanınca kendini kaldırır. Hâlâ yüklü görünüyorsa:
-   `sc stop WinDivert` (ve gerekirse `sc delete WinDivert`).
+2. Kaldırırken WinDivert sürücüsü de durdurulur. Kurmadan çalıştırdıysanız sürücü bilgisayar yeniden başlayınca
+   kendiliğinden gider; beklemek istemezseniz: `sc stop WinDivert`.
 
 ## Linux (Ubuntu)
 
@@ -454,6 +469,10 @@ Komut istemini sağ tık → *Yönetici olarak çalıştır* ile açın.
 WinDivert kullanan başka bir program farklı bir WinDivert sürümüyle çalışıyor.
 O programı kapatın ve `sc stop WinDivert` çalıştırın.
 
+**"Kapıkulu zaten çalışıyor"**
+Tepsi uygulaması, servis ve komut satırından yalnızca biri çalışabilir. Tepsi simgesinden **Çıkış** deyin ya da servisi
+durdurun: `kapikulu.exe service stop`.
+
 **Bir uygulama (oyun vb.) açılmıyor ama tarayıcıda site açılıyor**
 Tarayıcılar çoğu zaman kendi şifreli DNS'ini kullanır, uygulamalar ise Windows'unkini. Windows'un DNS önbelleğinde
 ISS'nin sahte cevabı kalmış olabilir. Kapıkulu açılırken önbelleği temizler. Yine de `-v` günlüğünde IP adresi
@@ -504,10 +523,17 @@ Modüller:
 | `dns` | DNS yönlendirme ve bağlantı takibi |
 | `blacklist` | HashSet tabanlı alan adı + alt alan adı eşleme |
 | `config` | clap CLI (Türkçe), profiller |
-| `capture` | WinDivert FFI (`LoadLibraryW`), filtre üretici, ana döngü |
-| `service` | Windows servisi |
+| `capture` | Paket döngüsü. Windows: WinDivert FFI, filtre, DoH işçileri. Linux: nftables, NFQUEUE, DNS bekçisi |
+| `service` | Windows servisi ve systemd birimi |
+| `doh`, `winhttp` | DNS over HTTPS istemcisi (Windows) |
+| `netwatch` | Ağ değişikliği bildirimi (Windows) |
+| `hoplimit` | Hotspot modunun TTL ayarı (Windows) |
+| `install`, `settings`, `systool` | Kurulum, kayıt defteri ayarları, sistem araçları (Windows) |
+| `tray` | Tepsi simgesi, pencere, kurulum sihirbazı, bağlantı testi, güncelleme kontrolü (Windows) |
 
-`capture::windivert` dışındaki her şey WinDivert olmadan birim testleriyle test edilir. `Pipeline::process`
+Linux arayüzü `linux/` klasöründe (Python, GTK 4).
+
+Paket işleme, WinDivert ya da root olmadan birim testleriyle test edilir. `Pipeline::process`
 bayt dizisi alıp karar döndürdüğü için uçtan uca davranış da sürücüsüz test edilir.
 
 Exe'ye `requireAdministrator` manifesti gömüldüğü için bin hedefinde test yoktur (`test = false`).
@@ -543,6 +569,6 @@ Bu koşulları kabul etmiyorsanız yazılımı kullanmayın ve dağıtmayın.
 - **Kapıkulu** MIT lisansıyla dağıtılır, bkz. [LICENSE](LICENSE).
 - **WinDivert**, Basil00 tarafından geliştirilmiştir ve **LGPL v3** veya **GPL v2** (tercihinize göre) ile
   lisanslıdır. Kapıkulu, WinDivert'i dinamik olarak (çalışma anında `WinDivert.dll`) kullanır ve WinDivert
-  kaynak kodunu içermez. WinDivert ikili dosyalarını dağıtıyorsanız lisans metnini de yanlarında dağıtın
-  (WinDivert zip'indeki `LICENSE`).
+  kaynak kodunu içermez. Lisans metni [vendor/windivert/LICENSE](vendor/windivert/LICENSE) dosyasındadır; WinDivert
+  ikili dosyalarını dağıtıyorsanız onu da yanlarında dağıtın (`dist/zip-yap.ps1` zip'e ekler).
 - Kapıkulu başka bir DPI atlatma aracından kod içermez. Teknikler bağımsız olarak uygulanmıştır.
