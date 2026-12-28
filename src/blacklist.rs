@@ -29,10 +29,17 @@ fn normalize(line: &str) -> Option<String> {
     Some(s.to_ascii_lowercase())
 }
 
+/// Metindeki alan adları. Bazı düzenleyiciler dosyanın başına görünmez bir
+/// işaret (BOM) koyuyor; atmazsak ilk satırdaki ad hiç tanınmıyor.
+fn domains(text: &str) -> impl Iterator<Item = String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    text.lines().filter_map(normalize)
+}
+
 impl Blacklist {
     pub fn from_text(text: &str) -> Blacklist {
         Blacklist {
-            domains: text.lines().filter_map(normalize).collect(),
+            domains: domains(text).collect(),
         }
     }
 
@@ -45,7 +52,7 @@ impl Blacklist {
                     format!("kara liste okunamadı ({}): {e}", p.as_ref().display()),
                 )
             })?;
-            bl.domains.extend(text.lines().filter_map(normalize));
+            bl.domains.extend(domains(&text));
         }
         Ok(bl)
     }
@@ -113,6 +120,17 @@ BUYUK.COM   # satır sonu yorumu
         assert!(!b.contains("baskaengelli.com"));
         assert!(!b.contains("com"));
         assert!(!b.contains(""));
+    }
+
+    #[test]
+    fn bom_does_not_hide_first_line() {
+        let f = std::env::temp_dir().join(format!("kapikulu-bom-{}.txt", std::process::id()));
+        std::fs::write(&f, "\u{feff}engelli.com\r\nikinci.org\r\n").unwrap();
+        let b = Blacklist::load(&[&f]);
+        std::fs::remove_file(&f).unwrap();
+        let b = b.unwrap();
+        assert_eq!(b.len(), 2);
+        assert!(b.contains("www.engelli.com") && b.contains("ikinci.org"));
     }
 
     #[test]

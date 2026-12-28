@@ -154,7 +154,7 @@ olabilir; sürükleyip görev çubuğuna bırakabilirsiniz.
 - Argüman verilmezse menüden seçilen profille (ilk açılışta `--preset turkey`) çalışır. Başka ayar için
   `kapikulu.exe` ile aynı seçenekleri verebilirsiniz. Bir kısayolun "Hedef" alanına yazabilirsiniz, örneğin:
   `kapikulu-tray.exe -9 -v`. Bu durumda menüdeki **Ayar**, **Hotspot modu** ve **Bağlantımı test et** kapalı olur.
-  "Windows ile başlat" açılırken o anki seçenekler kaydedilir.
+  "Windows ile başlat" açılırken o anki seçenekler kaydedilir (kara liste yolu tam yola çevrilir).
 - Açılıştan 15 saniye sonra `api.github.com`'a bir istek atıp yeni sürüm olup olmadığına bakar (ağ yoksa
   5 dakikada bir tekrar dener). Yeni sürüm varsa bildirim gösterir; kendiliğinden bir şey indirmez veya kurmaz.
 - Wi-Fi'ye bağlanınca, ethernet takılıp çıkarılınca DNS önbelleğini ve DoH bağlantılarını kendiliğinden yeniler.

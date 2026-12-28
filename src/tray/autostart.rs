@@ -37,10 +37,7 @@ pub fn enable(exe: &Path, args: &[String]) -> Result<()> {
         .filter(|_| crate::install::is_protected(exe))
         .context("otomatik başlatma sadece kurulu kopyada açılabilir")?;
     let user = current_user().context("kullanıcı adı bulunamadı")?;
-    // Bilgisayar açılınca pencere çıkmasın, simge yeter.
-    let mut args = args.to_vec();
-    args.push(super::TRAY_ONLY.into());
-    let xml = task_xml(&exe.to_string_lossy(), &join_args(&args), &user);
+    let xml = task_xml(&exe.to_string_lossy(), &join_args(&task_args(args)?), &user);
     // Görev XML'i BOM'lu UTF-16 olmak zorunda.
     let mut bytes = vec![0xFF, 0xFE];
     bytes.extend(xml.encode_utf16().flat_map(u16::to_le_bytes));
@@ -53,6 +50,17 @@ pub fn enable(exe: &Path, args: &[String]) -> Result<()> {
     let out = schtasks(&["/Create", "/TN", TASK_NAME, "/XML", &path_s, "/F"]);
     let _ = std::fs::remove_file(&path);
     check(out?)
+}
+
+/// Görevin programa vereceği argümanlar.
+fn task_args(args: &[String]) -> Result<Vec<String>> {
+    let args = crate::service::absolute_blacklists(args.iter().map(Into::into))?;
+    Ok(args
+        .into_iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        // Bilgisayar açılınca pencere çıkmasın, simge yeter.
+        .chain([super::TRAY_ONLY.to_string()])
+        .collect())
 }
 
 /// Kayıtlı görevin çalıştırdığı exe. Görev yoksa `None`.
@@ -200,6 +208,16 @@ mod tests {
             std::path::PathBuf::from(r"C:\A & B\kapikulu-tray.exe")
         );
         assert_eq!(command_from_xml("<Task></Task>"), None);
+    }
+
+    #[test]
+    fn relative_blacklist_becomes_absolute() {
+        // Testler depo klasöründe çalışıyor.
+        let a = task_args(&["-9".into(), "--blacklist".into(), "Cargo.toml".into()]).unwrap();
+        assert_eq!((a.len(), a[0].as_str()), (4, "-9"));
+        assert!(Path::new(&a[2]).is_absolute() && a[2].ends_with("Cargo.toml"));
+        assert_eq!(a[3], super::super::TRAY_ONLY);
+        assert!(task_args(&["--blacklist=yok.txt".into()]).is_err());
     }
 
     #[test]

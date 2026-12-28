@@ -18,32 +18,36 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-/// `service install`'dan sonra gelen ham argümanlar. Servis başka bir
-/// klasörde çalıştığı için `--blacklist` yollarını mutlak yola çeviriyoruz.
-/// `--no-autostart` kurulumun kendi seçeneği, servise geçmiyor.
+/// `service install`'dan sonra gelen ham argümanlar. `--no-autostart`
+/// kurulumun kendi seçeneği, servise geçmiyor.
 pub(crate) fn install_args(raw: &[OsString]) -> Result<Vec<OsString>> {
     let pos = raw
         .iter()
         .position(|a| a == "install")
         .context("argümanlarda 'install' bulunamadı")?;
+    let args = raw[pos + 1..].iter().filter(|a| *a != "--no-autostart");
+    absolute_blacklists(args.cloned())
+}
+
+/// `--blacklist` yollarını mutlak yola çevirir. Servis ve "Windows ile başlat"
+/// programı başka bir klasörde başlatıyor, göreli yol orada bulunamazdı.
+pub(crate) fn absolute_blacklists(
+    mut args: impl Iterator<Item = OsString>,
+) -> Result<Vec<OsString>> {
     let mut out = Vec::new();
-    let mut it = raw[pos + 1..].iter();
-    while let Some(a) = it.next() {
+    while let Some(a) = args.next() {
         let s = a.to_string_lossy();
-        if s == "--no-autostart" {
-            continue;
-        }
         if s == "--blacklist" {
-            out.push(a.clone());
-            if let Some(p) = it.next() {
-                out.push(absolute(Path::new(p))?.into_os_string());
+            out.push(a);
+            if let Some(p) = args.next() {
+                out.push(absolute(Path::new(&p))?.into_os_string());
             }
         } else if let Some(p) = s.strip_prefix("--blacklist=") {
             let mut v = OsString::from("--blacklist=");
             v.push(absolute(Path::new(p))?);
             out.push(v);
         } else {
-            out.push(a.clone());
+            out.push(a);
         }
     }
     Ok(out)
